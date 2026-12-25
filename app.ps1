@@ -1,0 +1,188 @@
+# The window of the wake word maker: type a phrase, listen, make. Started by "Wake Word Maker.cmd"; the work is done by make.ps1.
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+# Keeps the PC awake while it works.
+Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'
+
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Wake Word Maker" Width="480" SizeToContent="Height" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+        Background="#F7F8FA" FontFamily="Segoe UI" FontSize="15" Foreground="#1B1D22" UseLayoutRounding="True">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#E3E7EF"/><Setter Property="Foreground" Value="#1B1D22"/>
+      <Setter Property="Padding" Value="18,10"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}" BorderThickness="2" BorderBrush="Transparent">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.88"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#1B1D22"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="TextBox"><Setter Property="Padding" Value="10,8"/><Setter Property="BorderBrush" Value="#8A93A3"/><Setter Property="Background" Value="White"/></Style>
+  </Window.Resources>
+  <StackPanel Margin="28,24,28,28">
+    <Label Target="{Binding ElementName=Phrase}" Padding="0" FontWeight="SemiBold">Your wake word</Label>
+    <TextBox x:Name="Phrase" Margin="0,8,0,0" FontSize="20" MaxLength="60"/>
+    <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">English, two or three words work best. For example: hey robot</TextBlock>
+    <Grid Margin="0,20,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Button x:Name="Listen">Listen first</Button>
+      <Button x:Name="Make" Grid.Column="2" Background="#1F5FD0" Foreground="White" FontWeight="SemiBold">Make it</Button>
+    </Grid>
+    <StackPanel x:Name="SamplesBox" Visibility="Collapsed" Margin="0,22,0,0">
+      <TextBlock FontWeight="SemiBold">Click to hear each voice</TextBlock>
+      <WrapPanel x:Name="Samples" Margin="0,8,0,0"/>
+      <Label Target="{Binding ElementName=Say}" Padding="0" Margin="0,12,0,0">Said wrong? Type it the way it sounds, then listen again:</Label>
+      <TextBox x:Name="Say" Margin="0,8,0,0" MaxLength="120"/>
+    </StackPanel>
+    <StackPanel x:Name="Working" Visibility="Collapsed" Margin="0,24,0,0">
+      <ProgressBar x:Name="Bar" Height="8" Maximum="100" Foreground="#1F5FD0" Background="#DDE2EB" BorderThickness="0"/>
+      <DockPanel Margin="0,10,0,0"><Button x:Name="Cancel" DockPanel.Dock="Right" Padding="12,5" FontSize="13">Stop</Button>
+        <TextBlock x:Name="Step" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/></DockPanel>
+    </StackPanel>
+    <StackPanel x:Name="Result" Visibility="Collapsed" Margin="0,24,0,0">
+      <TextBlock x:Name="ResultTitle" FontWeight="SemiBold" FontSize="17" TextWrapping="Wrap"/>
+      <TextBlock x:Name="ResultText" Margin="0,8,0,0" TextWrapping="Wrap"/>
+      <Button x:Name="Open" Margin="0,14,0,0" HorizontalAlignment="Left">Show the file</Button>
+    </StackPanel>
+  </StackPanel>
+</Window>
+'@
+$window = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
+$ui = @{}
+$xaml.SelectNodes("//*[@*[local-name()='Name']]") | ForEach-Object { $n = $_.GetAttribute("Name", "http://schemas.microsoft.com/winfx/2006/xaml"); if ($n -and $window.FindName($n)) { $ui[$n] = $window.FindName($n) } }
+
+$log = Join-Path $PSScriptRoot "data\app.log"
+$script:job = $null; $script:doing = ""; $script:file = ""; $script:started = $null
+$player = New-Object Media.SoundPlayer
+
+function Show-Result([string]$Title, [string]$Text, [bool]$File) {
+    $ui.ResultTitle.Text = $Title; $ui.ResultText.Text = $Text
+    $ui.Open.Visibility = if ($File) { "Visible" } else { "Collapsed" }
+    $ui.Result.Visibility = "Visible"
+}
+function Read-Log {
+    if (-not (Test-Path $log)) { return "" }
+    $s = [IO.File]::Open($log, "Open", "Read", "ReadWrite")
+    try { return (New-Object IO.StreamReader($s, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $s.Close() }
+}
+function Find-Uv { [bool]((Get-Command uv -ErrorAction SilentlyContinue) -or (Test-Path "$env:LOCALAPPDATA\Microsoft\WinGet\Links\uv.exe")) }
+
+function Start-Work([string]$What) {
+    $phrase = ($ui.Phrase.Text -replace '[^\p{L}\p{Nd}'' -]', ' ' -replace '\s+', ' ').Trim(" -")
+    $say = if ($ui.SamplesBox.Visibility -eq "Visible") { ($ui.Say.Text -replace '[^\p{L}\p{Nd}'', -]', ' ' -replace '\s+', ' ').Trim(" -,") } else { "" }
+    if ($phrase -notmatch '\p{L}') { Show-Result "Type your wake word first" "" $false; $ui.Phrase.Focus() | Out-Null; return }
+    $first = -not (Test-Path "$PSScriptRoot\.venv\Scripts\python.exe")
+    if ($first) {
+        $ok = [Windows.MessageBox]::Show($window, "The first time, this downloads the free tools it needs (several GB) into this folder, and installs uv, a small free program, if you don't have it.`n`nContinue?", "One-time setup", "OKCancel")
+        if ($ok -ne "OK") { return }
+    }
+    if ($What -eq "make") {
+        if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) {
+            $ok = [Windows.MessageBox]::Show($window, "This PC has no NVIDIA graphics card, so it would take many hours.`n`nMake it here anyway?", "This will be slow", "YesNo")
+            if ($ok -ne "Yes") { return }
+        }
+        $name = ($phrase.ToLower() -replace "[^\p{L}\p{Nd}_]+", "_").Trim("_")
+        if (Test-Path "$PSScriptRoot\models\$name.onnx") {
+            $ok = [Windows.MessageBox]::Show($window, "You already made `"$phrase`". Replace it?", "Wake Word Maker", "YesNo")
+            if ($ok -ne "Yes") { return }
+        }
+    }
+    New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+    # One command line for a hidden PowerShell: uv if it's missing, then make.ps1. Only letters, digits, ' - and , get this far.
+    $q = { param($t) "'" + $t.Replace("'", "''") + "'" }
+    $line = "`$ProgressPreference='SilentlyContinue'; "
+    if (-not (Find-Uv)) { $line += "Write-Host 'Installing uv...'; winget install --id astral-sh.uv -e --accept-source-agreements --accept-package-agreements | Out-Null; " }
+    $line += "& $(& $q "$PSScriptRoot\make.ps1") $What $(& $q $phrase)"
+    if ($say) { $line += " -Say $(& $q $say)" }
+    $line += "; exit `$LASTEXITCODE"
+    $env:PYTHONUNBUFFERED = "1"
+    $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($line))
+    $script:job = Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $code" -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    $null = $script:job.Handle      # so its exit code can be read later
+    $script:doing = $What; $script:started = Get-Date
+    foreach ($b in "Listen", "Make", "Phrase", "Say") { $ui[$b].IsEnabled = $false }
+    $ui.Result.Visibility = "Collapsed"; $ui.Working.Visibility = "Visible"
+    $ui.Bar.Value = 0; $ui.Bar.IsIndeterminate = $true
+    $ui.Step.Text = if ($first) { "Setting up (only the first time)..." } else { "Starting..." }
+    [Win.Power]::SetThreadExecutionState(2147483649) | Out-Null       # stay awake
+    $timer.Start()
+}
+function Stop-Work {
+    $timer.Stop()
+    [Win.Power]::SetThreadExecutionState(2147483648) | Out-Null
+    $script:job = $null
+    foreach ($b in "Listen", "Make", "Phrase", "Say") { $ui[$b].IsEnabled = $true }
+    $ui.Working.Visibility = "Collapsed"
+}
+# The steps of make.ps1's output, and where each one starts and ends on the bar.
+$steps = @(
+    @("download", "Downloading sounds (only the first time)", 0, 15), @(" tts", "Making the voices", 15, 25),
+    @(" mix ", "Adding noise and rooms", 25, 30), @("train standard", "Training", 30, 95),
+    @("calibrate", "Finishing", 95, 97), @("export", "Finishing", 95, 97))
+function Show-Progress([string]$Text) {
+    $m = [regex]::Matches($Text, '(?m)^  ([\w ]+): (?:(\d+)/(\d+)|\.\.\.)')
+    if ($Text -match "Trained in") { $ui.Bar.IsIndeterminate = $false; $ui.Bar.Value = 97; $ui.Step.Text = "Checking how well it works"; return }
+    if (-not $m.Count) { return }
+    $last = $m[$m.Count - 1]
+    foreach ($s in $steps) {
+        if (" $($last.Groups[1].Value) " -notlike "*$($s[0])*") { continue }
+        $part = if ($last.Groups[3].Success -and [int]$last.Groups[3].Value) { [int]$last.Groups[2].Value / [int]$last.Groups[3].Value } else { 0 }
+        $ui.Bar.IsIndeterminate = $false
+        $ui.Bar.Value = $s[2] + ($s[3] - $s[2]) * $part
+        $ui.Step.Text = $s[1] + $(if ($part) { ": {0:P0}" -f $part } else { "..." })
+        return
+    }
+}
+function Complete-Work {
+    $text = Read-Log; $code = $script:job.ExitCode; $what = $script:doing
+    Stop-Work
+    if ($what -eq "listen" -and $code -eq 0 -and $text -match '(?m)^\d+ samples in (.+?)\s*$') {
+        $ui.Samples.Children.Clear(); $i = 0
+        foreach ($wav in Get-ChildItem -LiteralPath $Matches[1] -Filter *.wav | Sort-Object Name) {
+            $i++
+            $b = New-Object Windows.Controls.Button
+            $b.Content = "$([char]0x25B6)  $i"; $b.Tag = $wav.FullName; $b.Margin = "0,0,8,8"; $b.Padding = "14,7"
+            [Windows.Automation.AutomationProperties]::SetName($b, "Play voice $i")
+            $b.Add_Click({ $player.SoundLocation = $this.Tag; $player.Play() })
+            $ui.Samples.Children.Add($b) | Out-Null
+        }
+        $ui.SamplesBox.Visibility = "Visible"
+    } elseif ($what -eq "make" -and $code -eq 0 -and $text -match '(?m)^Trained in .+?: (.+?)\s*$') {
+        $script:file = $Matches[1]
+        $n = @{}
+        foreach ($m in [regex]::Matches($text, '(?m)^  (.+?), (?:quiet|noisy): woke up (\d+) of (\d+) times')) {
+            $k = $m.Groups[1].Value; if (-not $n[$k]) { $n[$k] = @(0, 0) }
+            $n[$k][0] += [int]$m.Groups[2].Value; $n[$k][1] += [int]$m.Groups[3].Value
+        }
+        $say = "Tested with computer voices it never heard:"
+        foreach ($k in @(@("the wake word", "Heard your wake word"), @("words that sound like it", "Woke up to similar words"), @("everyday sentences", "Woke up to normal talk"))) {
+            if ($n[$k[0]]) { $say += "`n$([char]0x2022) $($k[1]): $($n[$k[0]][0]) of $($n[$k[0]][1])" }
+        }
+        Show-Result "Done: $(Split-Path $script:file -Leaf)" "$say`n`nNow try it with your own voice." $true
+        $window.Activate() | Out-Null
+    } else {
+        $err = if (Test-Path "$log.err") { Get-Content "$log.err" -Encoding UTF8 -Tail 300 } else { @() }
+        $why = @($err + ($text -split "`r?`n") | Where-Object { $_ -match "^(Stopped: |\w*Error: |error: )" } | Select-Object -Last 1)
+        $say = if ($why) { $why[0] } else { "Check your internet connection and try again." }
+        Show-Result "That didn't work" "$say`n`nDetails: data\app.log and data\app.log.err" $false
+    }
+}
+$timer = New-Object Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromSeconds(1)
+$timer.Add_Tick({ if ($script:job.HasExited) { Complete-Work } else { Show-Progress (Read-Log) } })
+# Only this window's own work: the hidden PowerShell and what it started.
+function Stop-Job2 { & taskkill /T /F /PID $script:job.Id *> $null }
+
+$ui.Listen.Add_Click({ Start-Work "listen" })
+$ui.Make.Add_Click({ Start-Work "make" })
+$ui.Cancel.Add_Click({ if ($script:job) { Stop-Job2; Stop-Work; Show-Result "Stopped" "" $false } })
+$ui.Open.Add_Click({ Start-Process explorer.exe "/select,`"$script:file`"" })
+$window.Add_Closing({
+    if (-not $script:job) { return }
+    if ([Windows.MessageBox]::Show($window, "It's still working. Stop it?", "Wake Word Maker", "YesNo") -eq "Yes") { Stop-Job2; Stop-Work } else { $_.Cancel = $true }
+})
+$ui.Phrase.Focus() | Out-Null
+$window.ShowDialog() | Out-Null

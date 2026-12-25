@@ -7,8 +7,12 @@ It runs LiveKit's own trainer. LiveKit makes its training voices with paid servi
 The free voices are less varied than LiveKit's paid ones, so a model may be a bit less accurate. Always try it with your own voice.
 
 ## On your PC (Windows, NVIDIA graphics card)
-Needs about 15 GB of free space. The first run downloads several GB; after that a wake word takes about 25 minutes on an RTX 3060.
+Needs about 15 GB of free space. The first run downloads several GB; after that a wake word takes about 30 minutes on an RTX 3060.
 
+### The easy way
+Download this project (**Code › Download ZIP**), unpack it, and double-click **Wake Word Maker.cmd**. Type your phrase, press **Listen first** to hear it, then **Make it**. The first time it asks before it downloads anything.
+
+### With commands
 1. Install uv (once), then open a new PowerShell window:
    ```powershell
    winget install astral-sh.uv
@@ -24,7 +28,9 @@ Needs about 15 GB of free space. The first run downloads several GB; after that 
    ```
    You get `models\hey_robot.onnx`, and a quick check of how often it woke up when it should and shouldn't.
 
-Something keeps waking it? Make it again with `-Ignore "hey rabbit, robert"`. More voice clips: `-Clips 2`.
+Something keeps waking it? Make it again with `-Ignore "rabbit, robert"`: a quarter of the "don't wake up" practice then goes to those words, also as "hey rabbit" and so on.
+
+It misses you too often, or wakes up too easily? `-Sensitivity` is 0.4; 0.3 wakes up more easily, 0.5 (LiveKit's own) less. More voice clips: `-Clips 3`.
 
 ## Use it in BYD Destroyer Assistant
 Version 1.1.12.dev-1 or newer: copy the `.onnx` to the car, then **Settings › Wake word › Wake word model › Import file**.

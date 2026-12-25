@@ -24,6 +24,11 @@ HERE = Path(__file__).resolve().parent
 RATE = 16000
 STEP = 1280  # 80 ms
 
+# Found with "Hey Glados" (2026-12-25: fewer misses and far fewer mistakes than LiveKit's own settings)
+CLIPS = 2.0  # times LiveKit's number of voice clips
+IGNORE_SHARE = 0.25  # of the "must not wake it" practice goes to the phrases in --ignore; LiveKit gives them only a few percent
+SENSITIVITY = 0.4  # what scored this much with LiveKit's setting now scores 0.5, which wakes it. Lower = more sensitive
+
 # Voices, all free to use for any purpose. Clips are shared out evenly over the groups, then over the speakers in each.
 # Piper: huggingface.co/rhasspy/piper-voices (CC BY 4.0, CC0 and public domain ones only)
 GROUPS = {
@@ -44,6 +49,15 @@ CHECK_VOICES = ["en_US-joe-medium#0", "en_US-ljspeech-high#0", "kokoro:am_michae
 
 def words(text: str) -> list[str]:
     return [t.strip() for t in (text or "").split(",") if t.strip()]
+
+
+def ignored(text: str) -> list[str]:
+    """The phrases in --ignore. A single word also the way people call someone: "gladys" -> "hey gladys", "gladys please"..."""
+    found = [p.lower() for p in words(text)]
+    for p in list(found):
+        if " " not in p:
+            found += [f"hey {p}", f"hi {p}", f"okay {p}", f"{p} please"]
+    return list(dict.fromkeys(found))
 
 
 # --- Piper -----------------------------------------------------------------------------------------------------------
@@ -229,6 +243,20 @@ def use_free_voices(spellings: list[str]) -> None:
     for module in (generate, preview):
         replace(module, "Synthesizer", Synthesizer)
     replace(generate, "load_voices", load_voices)
+
+    class TextSampler(generate.TextSampler):
+        """Gives the phrases in --ignore their IGNORE_SHARE."""
+
+        def __init__(self, wake_word, positive_texts, hard_negatives, *more):  # type: ignore[no-untyped-def]
+            super().__init__(wake_word, positive_texts, hard_negatives, *more)
+            mine = set(hard_negatives)
+            count = sum(p in mine for p, _ in self.adv)
+            rest = sum(w for w, (p, _) in zip(self.adv_weights, self.adv) if p not in mine)
+            if count and rest:
+                each = rest * IGNORE_SHARE / (1 - IGNORE_SHARE) / count
+                self.adv_weights = [each if p in mine else w for w, (p, _) in zip(self.adv_weights, self.adv)]
+
+    replace(generate, "TextSampler", TextSampler)
     replace(generate, "speed_kwargs", lambda model, speed: {"speed": speed})  # all of them can speak faster or slower
     # they read plain text (espeak knows how to say made-up words too), and need no LiveKit account
     replace(pipeline, "phoneme_steered", lambda config: False)
@@ -245,7 +273,7 @@ def config_for(a: argparse.Namespace):  # type: ignore[no-untyped-def]
     # A relative folder on purpose: with a full Windows path, LiveKit's clip cache replaces the folder with the voices.
     os.chdir(HERE)
     return WakeWordConfig(
-        wakeword=a.phrase, hard_negatives=words(a.ignore), output_dir=Path("models"), data_dir=Path("data") / slug(a.phrase),
+        wakeword=a.phrase, hard_negatives=ignored(a.ignore), output_dir=Path("models"), data_dir=Path("data") / slug(a.phrase),
         concurrency=max(2, (os.cpu_count() or 4) // 2), steps=a.steps,
         n_positive=round(1000 * a.clips), n_confusable=round(1000 * a.clips), n_sentence=round(300 * a.clips),
     )
@@ -258,6 +286,24 @@ def listen(a: argparse.Namespace) -> None:
     folder = {c.path.parent for c in clips if c.path}
     print(f"\n{sum(c.path is not None for c in clips)} samples in {', '.join(str(f.resolve()) for f in folder)}")
     print("Play them. Said wrong? Spell it the way it sounds, for example: -Say \"hey gladdos\"  (maker.py: --say)")
+
+
+def more_sensitive(path: Path, score: float) -> None:
+    """Moves the model's scores so that `score` becomes 0.5. Apps wake up at 0.5, and most have no setting for it."""
+    import math
+
+    import onnx
+    from onnx import numpy_helper
+
+    model = onnx.load(str(path))
+    bias = [i for i in model.graph.initializer if i.name == "head.out.bias"]
+    if len(bias) != 1:
+        print("LiveKit changed its model files, so this one keeps LiveKit's own sensitivity.")
+        return
+    old = numpy_helper.to_array(bias[0])
+    bias[0].CopyFrom(numpy_helper.from_array((old + math.log((1 - score) / score)).astype(old.dtype), bias[0].name))
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
 
 
 def make(a: argparse.Namespace) -> None:
@@ -289,6 +335,7 @@ def make(a: argparse.Namespace) -> None:
     print(f"Voices ready ({(time.time() - t) / 60:.1f} min)", flush=True)
     t = time.time()
     model = run_train(config, progress=progress)
+    more_sensitive(Path(model), a.sensitivity)
     print(f"\nTrained in {(time.time() - t) / 60:.1f} min: {Path(model).resolve()}", flush=True)
     a.model = str(model)
     check(a)
@@ -340,7 +387,8 @@ def main() -> None:
     p.add_argument("phrase", help='the wake word, e.g. "hey robot"')
     p.add_argument("--say", default="", help='how the voices should read it, if they say it wrong; commas between several')
     p.add_argument("--ignore", default="", help='phrases that must not wake it, commas between, e.g. "hey rabbit, robert"')
-    p.add_argument("--clips", type=float, default=1.0, help="more (2) or fewer (0.5) voice clips")
+    p.add_argument("--clips", type=float, default=CLIPS, help="more (3) or fewer (1) voice clips")
+    p.add_argument("--sensitivity", type=float, default=SENSITIVITY, help="0.5 = LiveKit's own; lower wakes up more easily")
     p.add_argument("--steps", type=int, default=5000, help="training steps")
     p.add_argument("--samples", type=int, default=8, help="listen: how many samples")
     p.add_argument("--model", default="", help="check: the .onnx to check")
@@ -348,6 +396,8 @@ def main() -> None:
     a.phrase = " ".join(a.phrase.split())
     if not any(c.isalpha() for c in a.phrase):
         p.error("type a phrase made of letters")
+    if not 0.1 <= a.sensitivity <= 0.9:
+        p.error("--sensitivity goes from 0.1 (very sensitive) to 0.9")
     if a.command == "check" and not a.model:
         p.error("check needs --model")
     use_free_voices(words(a.say) or [a.phrase])
