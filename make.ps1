@@ -6,7 +6,7 @@
 param(
     [Parameter(Mandatory, Position = 0)][ValidateSet("listen", "make", "check")][string]$Command,
     [Parameter(Mandatory, Position = 1)][string]$Phrase,
-    [string]$Say = "", [string]$Ignore = "", [double]$Clips = 1, [int]$Steps = 5000, [string]$Model = "",
+    [string]$Say = "", [string]$Ignore = "", [double]$Clips = 2, [double]$Sensitivity = 0.4, [int]$Steps = 5000, [string]$Model = "",
     [switch]$NoUpdate, [string]$Version = ""
 )
 $ErrorActionPreference = "Stop"
@@ -15,6 +15,7 @@ Set-Location $PSScriptRoot
 $env:PYTHONUTF8 = "1"
 
 $uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
+if (-not $uv) { $uv = Get-Item "$env:LOCALAPPDATA\Microsoft\WinGet\Links\uv.exe" -ErrorAction SilentlyContinue }      # just installed
 if (-not $uv) {
     Write-Host "This needs uv, a free tool that installs Python programs. Install it, open a new PowerShell window, then run this again:"
     Write-Host "  winget install astral-sh.uv" -ForegroundColor Cyan
@@ -36,6 +37,6 @@ if ($Version -or -not $NoUpdate) {
         Write-Host "Couldn't update (no internet?). Going on with what is installed." -ForegroundColor Yellow
     }
 }
-$more = @("--say=$Say", "--ignore=$Ignore", "--clips=$($Clips.ToString([cultureinfo]::InvariantCulture))", "--steps=$Steps", "--model=$Model")
+$more = @("--say=$Say", "--ignore=$Ignore", "--clips=$($Clips.ToString([cultureinfo]::InvariantCulture))", "--sensitivity=$($Sensitivity.ToString([cultureinfo]::InvariantCulture))", "--steps=$Steps", "--model=$Model")
 & $python maker.py $Command $Phrase @more
 exit $LASTEXITCODE
