@@ -1,0 +1,361 @@
+"""Makes LiveKit WakeWord 2 models for free: LiveKit's own trainer, with free voices (Piper and Kokoro) made on this
+computer instead of LiveKit's paid ones. No account, no keys.
+
+  python maker.py listen "hey robot"                 a few voice samples, to check how the phrase is said
+  python maker.py make   "hey robot"                 voices, training, a quick check -> models/hey_robot.onnx
+  python maker.py check  "hey robot" --model X.onnx  only the quick check, with any LiveKit WakeWord 2 model
+
+Everything except the voices is LiveKit's code, used as installed (always the latest, see make.ps1). The few places
+this file changes are listed in `use_free_voices`; if an update renames one, it stops and says which.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+import sys
+import threading
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RATE = 16000
+STEP = 1280  # 80 ms
+
+# Voices, all free to use for any purpose. Clips are shared out evenly over the groups, then over the speakers in each.
+# Piper: huggingface.co/rhasspy/piper-voices (CC BY 4.0, CC0 and public domain ones only)
+GROUPS = {
+    "piper/us": ["en_US-libritts_r-medium"],  # 904 speakers
+    "piper/us-high": ["en_US-libritts-high"],  # 904 speakers, another model
+    "piper/uk": ["en_GB-vctk-medium", "en_GB-aru-medium"],  # 121 speakers with many British and other accents
+}
+# Kokoro: another kind of voice engine, very natural (Apache 2.0). a/b = American/British, f/m = female/male
+KOKORO_GROUP = "kokoro/en"
+KOKORO_FILES = {  # name: SHA-256
+    "kokoro-v1.0.onnx": "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a",
+    "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+}
+KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
+# never used for training, so the check at the end is fair
+CHECK_VOICES = ["en_US-joe-medium#0", "en_US-ljspeech-high#0", "kokoro:am_michael", "kokoro:bf_emma"]
+
+
+def words(text: str) -> list[str]:
+    return [t.strip() for t in (text or "").split(",") if t.strip()]
+
+
+# --- Piper -----------------------------------------------------------------------------------------------------------
+
+
+class Piper:
+    """Loads Piper voice files once, and says text with them."""
+
+    def __init__(self) -> None:
+        self._voices: dict[str, object] = {}
+        self._load = threading.Lock()
+        self._spell = threading.Lock()  # espeak, which turns text into sounds, does one text at a time
+
+    @staticmethod
+    def files(name: str) -> tuple[str, str]:
+        from huggingface_hub import hf_hub_download
+
+        lang, speaker, quality = name.split("-")
+        base = f"{lang.split('_')[0]}/{lang}/{speaker}/{quality}/{name}.onnx"
+        model, config = (hf_hub_download("rhasspy/piper-voices", base + end) for end in ("", ".json"))
+        return model, config
+
+    @classmethod
+    def speakers(cls, name: str) -> int:
+        return int(json.loads(Path(cls.files(name)[1]).read_text(encoding="utf-8")).get("num_speakers") or 1)
+
+    def voice(self, name: str):  # type: ignore[no-untyped-def]
+        with self._load:
+            if name not in self._voices:
+                from piper_tts import PiperVoice
+
+                model, config = self.files(name)
+                self._voices[name] = PiperVoice.load(model, config_path=config)
+            return self._voices[name]
+
+    def say(self, name: str, speaker: int, text: str, speed: float, rate: int, seed: str = ""):  # type: ignore[no-untyped-def]
+        """float32 mono at `rate`. `seed` picks how lively this clip is, so one speaker doesn't always sound the same."""
+        import numpy as np
+        import soxr
+        from piper_tts import SynthesisConfig
+
+        voice = self.voice(name)
+        r = np.random.default_rng(int(hashlib.sha1(seed.encode()).hexdigest()[:8], 16))
+        how = SynthesisConfig(
+            speaker_id=speaker if voice.config.num_speakers > 1 else None,
+            length_scale=float(voice.config.length_scale / speed),
+            noise_scale=float(r.uniform(0.5, 0.9)),
+            noise_w_scale=float(r.uniform(0.6, 1.0)),
+        )
+        with self._spell:
+            sentences = voice.phonemize(text)
+        parts = [voice.phoneme_ids_to_audio(voice.phonemes_to_ids(s), how) for s in sentences if s]
+        if not parts:
+            raise ValueError(f"nothing to say in {text!r}")
+        parts = [p[0] if isinstance(p, tuple) else p for p in parts]
+        return soxr.resample(np.concatenate(parts).astype(np.float32), voice.config.sample_rate, rate)
+
+
+# --- Kokoro ----------------------------------------------------------------------------------------------------------
+
+
+def download(name: str) -> str:
+    """One of KOKORO_FILES, downloaded once into voices/ and checked."""
+    import urllib.request
+
+    path = HERE / "voices" / name
+    if not path.exists():
+        path.parent.mkdir(exist_ok=True)
+        print(f"Downloading {name}...", flush=True)
+        part = path.with_name(name + ".part")
+        urllib.request.urlretrieve(KOKORO_URL + name, part)
+        with open(part, "rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != KOKORO_FILES[name]:
+                part.unlink()
+                raise RuntimeError(f"{name} didn't download properly. Run it again.")
+        os.replace(part, path)
+    return str(path)
+
+
+class KokoroVoices:
+    def __init__(self) -> None:
+        self._kokoro = None
+        self._load = threading.Lock()
+
+    def engine(self):  # type: ignore[no-untyped-def]
+        with self._load:
+            if self._kokoro is None:
+                from kokoro_onnx import Kokoro
+
+                self._kokoro = Kokoro(*(download(name) for name in KOKORO_FILES))
+            return self._kokoro
+
+    def names(self) -> list[str]:
+        """The English voices to train with."""
+        return [v for v in self.engine().get_voices() if v[0] in "ab" and f"kokoro:{v}" not in CHECK_VOICES]
+
+    def say(self, name: str, text: str, speed: float, rate: int, seed: str = "", mix: bool = True):  # type: ignore[no-untyped-def]
+        """float32 mono at `rate`. Kokoro says the same thing the same way every time, so `mix` blends in a bit of another
+        voice, picked by `seed`: that makes many more speakers out of its few."""
+        import numpy as np
+        import soxr
+
+        engine = self.engine()
+        style = engine.get_voice_style(name)
+        if mix:
+            r = np.random.default_rng(int(hashlib.sha1(seed.encode()).hexdigest()[:8], 16))
+            part = float(r.uniform(0, 0.45))
+            style = (1 - part) * style + part * engine.get_voice_style(str(r.choice(self.names())))
+        audio, made = engine.create(text, voice=style.astype(np.float32), speed=speed, lang="en-us" if name[0] == "a" else "en-gb")
+        return soxr.resample(np.asarray(audio, np.float32), made, rate)
+
+
+PIPER = Piper()
+KOKORO = KokoroVoices()
+
+
+def say(voice: str, text: str, speed: float, rate: int, seed: str = ""):  # type: ignore[no-untyped-def]
+    """`voice`: "kokoro:<name>", or "<Piper file>#<speaker>"."""
+    if voice.startswith("kokoro:"):
+        return KOKORO.say(voice.split(":")[1], text, speed, rate, seed, mix=voice not in CHECK_VOICES)
+    name, speaker = voice.split("#")
+    return PIPER.say(name, int(speaker), text, speed, rate, seed)
+
+
+# --- LiveKit's tools, with the free voices ---------------------------------------------------------------------------
+
+
+def replace(where, name: str, new) -> None:  # type: ignore[no-untyped-def]
+    if not hasattr(where, name):
+        raise SystemExit(
+            f"LiveKit changed its trainer: {where.__name__}.{name} is gone, so this maker needs an update.\n"
+            "Until then, use the last version that worked (README: 'If an update breaks it')."
+        )
+    setattr(where, name, new)
+
+
+def use_free_voices(spellings: list[str]) -> None:
+    """Swaps LiveKit's paid voices for Piper's and Kokoro's. `spellings`: how the voices read the phrase."""
+    from importlib import import_module
+
+    import numpy as np
+    import soundfile as sf
+    from livekit_wakeword_bench.scaffold import positive_texts
+    from livekit_wakeword_bench.voices import Voice
+
+    from livekit.wakeword_train import pipeline
+
+    # import_module: the package also has functions called generate and preview, which hide the files of that name
+    generate, preview, tts = (import_module(f"livekit_wakeword_bench.{m}") for m in ("generate", "preview", "tts"))
+
+    def load_voices(path=None, models=None):  # type: ignore[no-untyped-def]
+        voices = [
+            Voice(model=group, id=f"{name}#{i}", name=f"{name}-{i}", gender="unknown",
+                  accent="UK" if name.startswith("en_GB") else "US", accent_detail="")
+            for group, names in GROUPS.items() if not models or group in models
+            for name in names for i in range(Piper.speakers(name))
+        ]
+        if not models or KOKORO_GROUP in models:
+            voices += [
+                Voice(model=KOKORO_GROUP, id=f"kokoro:{v}", name=v, gender="female" if v[1] == "f" else "male",
+                      accent="UK" if v[0] == "b" else "US", accent_detail="")
+                for v in KOKORO.names()
+            ]
+        return voices
+
+    class Synthesizer(tts.Synthesizer):
+        async def synthesize(self, req, load=True):  # type: ignore[no-untyped-def]
+            path = self.cache_path(req)
+            if path.exists():
+                return sf.read(path, dtype="float32")[0] if load else np.zeros(0, np.float32)
+
+            def make():  # type: ignore[no-untyped-def]
+                audio = say(req.voice, req.text, req.speed, self.sample_rate, seed=req.key())
+                path.parent.mkdir(parents=True, exist_ok=True)
+                part = path.with_name(path.stem + ".part.flac")
+                sf.write(part, audio, self.sample_rate)
+                os.replace(part, path)
+                return audio
+
+            async with self._sem:
+                return await asyncio.to_thread(make)
+
+    for module in (generate, preview):
+        replace(module, "Synthesizer", Synthesizer)
+    replace(generate, "load_voices", load_voices)
+    replace(generate, "speed_kwargs", lambda model, speed: {"speed": speed})  # all of them can speak faster or slower
+    # they read plain text (espeak knows how to say made-up words too), and need no LiveKit account
+    replace(pipeline, "phoneme_steered", lambda config: False)
+    replace(pipeline, "phrase_problems", lambda config: [])
+    replace(pipeline, "_check_tts_access", lambda config: None)
+    replace(pipeline, "_positive_texts", lambda config, steered: [t for s in spellings for t in positive_texts(s)])
+    for key in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"):
+        os.environ[key] = "not-used"
+
+
+def config_for(a: argparse.Namespace):  # type: ignore[no-untyped-def]
+    from livekit.wakeword_train.config import WakeWordConfig, slug
+
+    # A relative folder on purpose: with a full Windows path, LiveKit's clip cache replaces the folder with the voices.
+    os.chdir(HERE)
+    return WakeWordConfig(
+        wakeword=a.phrase, hard_negatives=words(a.ignore), output_dir=Path("models"), data_dir=Path("data") / slug(a.phrase),
+        concurrency=max(2, (os.cpu_count() or 4) // 2), steps=a.steps,
+        n_positive=round(1000 * a.clips), n_confusable=round(1000 * a.clips), n_sentence=round(300 * a.clips),
+    )
+
+
+def listen(a: argparse.Namespace) -> None:
+    from livekit.wakeword_train.pipeline import preview_speech
+
+    clips = preview_speech(config_for(a), n=a.samples)
+    folder = {c.path.parent for c in clips if c.path}
+    print(f"\n{sum(c.path is not None for c in clips)} samples in {', '.join(str(f.resolve()) for f in folder)}")
+    print("Play them. Said wrong? Spell it the way it sounds, for example: -Say \"hey gladdos\"  (maker.py: --say)")
+
+
+def make(a: argparse.Namespace) -> None:
+    import logging
+    import time
+
+    import torch
+
+    from livekit.wakeword_train.loop import default_device
+    from livekit.wakeword_train.pipeline import run_setup, run_train
+
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    for noisy in ("httpx", "httpcore", "huggingface_hub", "fsspec"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    device = default_device()
+    print(f"Training on: {torch.cuda.get_device_name(0) if device == 'cuda' else device}"
+          + ("  (no graphics card found: this will be very slow)" if device == "cpu" else ""), flush=True)
+    last = {"at": 0.0, "stage": ""}
+
+    def progress(stage: str, done: int, total: int) -> None:
+        now = time.time()
+        if stage != last["stage"] or now - last["at"] > 15 or (total and done == total):
+            last.update(at=now, stage=stage)
+            print(f"  {stage}: {f'{done}/{total}' if total else '...'}", flush=True)
+
+    config = config_for(a)
+    t = time.time()
+    run_setup(config, progress=progress)
+    print(f"Voices ready ({(time.time() - t) / 60:.1f} min)", flush=True)
+    t = time.time()
+    model = run_train(config, progress=progress)
+    print(f"\nTrained in {(time.time() - t) / 60:.1f} min: {Path(model).resolve()}", flush=True)
+    a.model = str(model)
+    check(a)
+
+
+# --- the quick check -------------------------------------------------------------------------------------------------
+
+
+def check(a: argparse.Namespace) -> None:
+    """Voices that were not used for training say the phrase, sound-alikes and everyday sentences, clean and with noise."""
+    import numpy as np
+    from livekit_wakeword_bench.text import FILLER_SPEECH, adversarial_phrases
+
+    from livekit.wakeword import WakeWordModel
+    from livekit.wakeword_train.data import noise_pool
+
+    os.chdir(HERE)
+    model = WakeWordModel(models=[a.model])
+    noise = noise_pool()
+    r = np.random.default_rng(7)
+
+    def score(audio, snr) -> float:  # type: ignore[no-untyped-def]
+        x = np.concatenate([np.zeros(RATE * 2, np.float32), audio, np.zeros(RATE, np.float32)])
+        x = x / (np.abs(x).max() + 1e-9) * 0.4
+        if snr is not None:
+            at = int(r.integers(0, len(noise) - len(x)))
+            n = np.asarray(noise[at : at + len(x)], np.float32)
+            x = x + n * np.sqrt((audio**2).mean() * (0.4 / (np.abs(audio).max() + 1e-9)) ** 2 / ((n**2).mean() + 1e-9) / 10 ** (snr / 10))
+        model.reset()
+        return max(list(model.predict(x[i : i + STEP].astype(np.float32)).values())[0] for i in range(0, len(x), STEP))
+
+    said = [t for s in (words(a.say) or [a.phrase]) for t in (s, s + "!", s + "?")]
+    alike = [p for p, _ in adversarial_phrases(a.phrase)[:40]] + words(a.ignore)
+    results = {}
+    for what, texts in (("the wake word", said * 4), ("words that sound like it", alike), ("everyday sentences", FILLER_SPEECH[:40])):
+        for where, snr in (("quiet", None), ("noisy", 5.0)):
+            scores = [score(say(v, t, float(s), RATE, seed=f"{v}{t}{i}"), snr)
+                      for v in CHECK_VOICES for i, (t, s) in enumerate(zip(texts, r.uniform(0.85, 1.2, len(texts))))]
+            results[what, where] = (sum(x >= 0.5 for x in scores), len(scores))
+    print(f"\nQuick check of {Path(a.model).name}, with {len(CHECK_VOICES)} voices it never heard (a score of 0.5 wakes it):")
+    for (what, where), (n, total) in results.items():
+        print(f"  {what}, {where}: woke up {n} of {total} times")
+    print("Computer voices only: how well it hears you, in your room or car, only a real try can tell.")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Free LiveKit WakeWord 2 models with free voices")
+    p.add_argument("command", choices=["listen", "make", "check"])
+    p.add_argument("phrase", help='the wake word, e.g. "hey robot"')
+    p.add_argument("--say", default="", help='how the voices should read it, if they say it wrong; commas between several')
+    p.add_argument("--ignore", default="", help='phrases that must not wake it, commas between, e.g. "hey rabbit, robert"')
+    p.add_argument("--clips", type=float, default=1.0, help="more (2) or fewer (0.5) voice clips")
+    p.add_argument("--steps", type=int, default=5000, help="training steps")
+    p.add_argument("--samples", type=int, default=8, help="listen: how many samples")
+    p.add_argument("--model", default="", help="check: the .onnx to check")
+    a = p.parse_args()
+    a.phrase = " ".join(a.phrase.split())
+    if not any(c.isalpha() for c in a.phrase):
+        p.error("type a phrase made of letters")
+    if a.command == "check" and not a.model:
+        p.error("check needs --model")
+    use_free_voices(words(a.say) or [a.phrase])
+    try:
+        {"listen": listen, "make": make, "check": check}[a.command](a)
+    except RuntimeError as e:  # LiveKit's own messages say what to fix
+        sys.exit(f"\nStopped: {e}")
+
+
+if __name__ == "__main__":
+    main()

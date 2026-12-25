@@ -1,0 +1,6 @@
+.venv/
+data/
+models/
+voices/
+__pycache__/
+*.pyc

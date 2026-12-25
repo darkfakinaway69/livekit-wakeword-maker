@@ -1,0 +1,46 @@
+# LiveKit wake word maker (free)
+
+Type a phrase, get a [LiveKit WakeWord 2](https://github.com/livekit/livekit-wakeword) model (`.onnx`).
+
+It runs LiveKit's own trainer. LiveKit makes its training voices with paid services; this makes them on your computer with two free voice engines instead, so there is no account, no key and nothing to pay: [Piper](https://github.com/OHF-Voice/piper1-gpl) (many different speakers) and [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (fewer, but very natural). English phrases only.
+
+The free voices are less varied than LiveKit's paid ones, so a model may be a bit less accurate. Always try it with your own voice.
+
+## On your PC (Windows, NVIDIA graphics card)
+Needs about 15 GB of free space. The first run downloads several GB; after that a wake word takes about 25 minutes on an RTX 3060.
+
+1. Install uv (once), then open a new PowerShell window:
+   ```powershell
+   winget install astral-sh.uv
+   ```
+2. In this folder, make a few voice samples and play them:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File make.ps1 listen "hey robot"
+   ```
+   Said wrong? Spell it the way it sounds: add `-Say "hey gladdos"`. Several spellings: put commas between them.
+3. Make the wake word:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File make.ps1 make "hey robot"
+   ```
+   You get `models\hey_robot.onnx`, and a quick check of how often it woke up when it should and shouldn't.
+
+Something keeps waking it? Make it again with `-Ignore "hey rabbit, robert"`. More voice clips: `-Clips 2`.
+
+## On GitHub (no graphics card, slower)
+**Actions › Make a wake word › Run workflow**. Pick **listen** first and play the samples, then **normal**. The result is under **Artifacts** at the bottom of the run's page.
+
+GitHub's free computers have no graphics card, so training takes hours, and GitHub stops any job after 6. In a private repo they are half as fast and use up your free minutes.
+
+## Use it in BYD Destroyer Assistant
+Version 1.1.12.dev-1 or newer: copy the `.onnx` to the car, then **Settings › Wake word › Wake word model › Import file**.
+
+## Updates
+Every run gets LiveKit's newest trainer by itself, so there is nothing to keep in sync.
+
+**If an update breaks it**, use the last version that worked, for example:
+```powershell
+powershell -ExecutionPolicy Bypass -File make.ps1 make "hey robot" -Version 2.2.0
+```
+
+## License
+This repo's code: Apache 2.0. Downloaded when it runs: LiveKit WakeWord and its dataset tool (Apache 2.0), Piper (GPL 3.0) with voices trained on LibriTTS, LibriTTS-R, VCTK and ARU (CC BY 4.0), and Kokoro (Apache 2.0) through kokoro-onnx (MIT). LiveKit's tool also downloads noise, room and speech recordings that have their own licenses; check those before you sell anything made with this.
