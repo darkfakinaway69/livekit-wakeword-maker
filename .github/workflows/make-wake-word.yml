@@ -47,7 +47,7 @@ jobs:
 
       - name: Voice samples
         if: env.SIZE == 'listen'
-        run: .venv/bin/python maker.py listen "$PHRASE" --say="$SAY" --samples 12
+        run: .venv/bin/python maker.py listen "$PHRASE" --say="$SAY"
 
       - name: Keep the noise and room sounds for the next run
         if: env.SIZE != 'listen'
