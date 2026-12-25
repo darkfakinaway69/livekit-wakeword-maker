@@ -26,11 +26,6 @@ Needs about 15 GB of free space. The first run downloads several GB; after that 
 
 Something keeps waking it? Make it again with `-Ignore "hey rabbit, robert"`. More voice clips: `-Clips 2`.
 
-## On GitHub (no graphics card, slower)
-**Actions › Make a wake word › Run workflow**. Pick **listen** first and play the samples, then **normal**. The result is under **Artifacts** at the bottom of the run's page.
-
-GitHub's free computers have no graphics card, so training takes hours, and GitHub stops any job after 6. In a private repo they are half as fast and use up your free minutes.
-
 ## Use it in BYD Destroyer Assistant
 Version 1.1.12.dev-1 or newer: copy the `.onnx` to the car, then **Settings › Wake word › Wake word model › Import file**.
 
