@@ -12,6 +12,8 @@ Needs about 15 GB of free space. The first run downloads several GB; after that 
 ### The easy way
 Download this project (**Code › Download ZIP**), unpack it, and double-click **Wake Word Maker.cmd**. Type your phrase, press **Listen first** to hear it, then **Make it**. The first time it asks before it downloads anything.
 
+Two boxes are optional, with commas between the words: **Other ways to say it** (one file that wakes up to all of them, for example "hey robot" and "robot") and **Don't wake up for** (words that sound like it).
+
 ### With commands
 1. Install uv (once), then open a new PowerShell window:
    ```powershell
@@ -21,7 +23,7 @@ Download this project (**Code › Download ZIP**), unpack it, and double-click *
    ```powershell
    powershell -ExecutionPolicy Bypass -File make.ps1 listen "hey robot"
    ```
-   Said wrong? Spell it the way it sounds: add `-Say "hey gladdos"`. Several spellings: put commas between them.
+   Said wrong? Spell it the way it sounds: add `-Say "hey gladdos"`. Several spellings, or several ways to say it: put commas between them, for example `-Say "hey robot, robot"`. This replaces the phrase, so put that in there too.
 3. Make the wake word:
    ```powershell
    powershell -ExecutionPolicy Bypass -File make.ps1 make "hey robot"

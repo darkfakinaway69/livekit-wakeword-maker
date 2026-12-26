@@ -26,6 +26,12 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
     <Label Target="{Binding ElementName=Phrase}" Padding="0" FontWeight="SemiBold">Your wake word</Label>
     <TextBox x:Name="Phrase" Margin="0,8,0,0" FontSize="20" MaxLength="60"/>
     <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">English, two or three words work best. For example: hey robot</TextBlock>
+    <Label Target="{Binding ElementName=More}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">Other ways to say it (optional)</Label>
+    <TextBox x:Name="More" Margin="0,8,0,0" MaxLength="200"/>
+    <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">These wake it too. Put commas between them. For example: robot, okay robot</TextBlock>
+    <Label Target="{Binding ElementName=Ignore}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">Don't wake up for (optional)</Label>
+    <TextBox x:Name="Ignore" Margin="0,8,0,0" MaxLength="300"/>
+    <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">Words that sound like it. Put commas between them. For example: rabbit, robert</TextBlock>
     <Grid Margin="0,20,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <Button x:Name="Listen">Listen first</Button>
       <Button x:Name="Make" Grid.Column="2" Background="#1F5FD0" Foreground="White" FontWeight="SemiBold">Make it</Button>
@@ -33,7 +39,7 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
     <StackPanel x:Name="SamplesBox" Visibility="Collapsed" Margin="0,22,0,0">
       <TextBlock FontWeight="SemiBold">Click to hear each voice</TextBlock>
       <WrapPanel x:Name="Samples" Margin="0,8,0,0"/>
-      <Label Target="{Binding ElementName=Say}" Padding="0" Margin="0,12,0,0">Said wrong? Type it the way it sounds, then listen again:</Label>
+      <Label Target="{Binding ElementName=Say}" Padding="0" Margin="0,12,0,0">Said wrong? Type your wake word the way it sounds:</Label>
       <TextBox x:Name="Say" Margin="0,8,0,0" MaxLength="120"/>
     </StackPanel>
     <StackPanel x:Name="Working" Visibility="Collapsed" Margin="0,24,0,0">
@@ -69,9 +75,16 @@ function Read-Log {
 }
 function Find-Uv { [bool]((Get-Command uv -ErrorAction SilentlyContinue) -or (Test-Path "$env:LOCALAPPDATA\Microsoft\WinGet\Links\uv.exe")) }
 
+# What was typed in a box with commas: only letters, digits, ' and -, without empty parts.
+function Get-Words($Box) {
+    @($Box.Text -split "," | ForEach-Object { ($_ -replace '[^\p{L}\p{Nd}'' -]', ' ' -replace '\s+', ' ').Trim(" -") } | Where-Object { $_ -match '\p{L}' })
+}
 function Start-Work([string]$What) {
     $phrase = ($ui.Phrase.Text -replace '[^\p{L}\p{Nd}'' -]', ' ' -replace '\s+', ' ').Trim(" -")
-    $say = if ($ui.SamplesBox.Visibility -eq "Visible") { ($ui.Say.Text -replace '[^\p{L}\p{Nd}'', -]', ' ' -replace '\s+', ' ').Trim(" -,") } else { "" }
+    $say = @(if ($ui.SamplesBox.Visibility -eq "Visible") { Get-Words $ui.Say })
+    $more = @(Get-Words $ui.More)
+    if ($more -and -not $say) { $say = @($phrase) }      # -Say replaces the phrase, so it has to be in there too
+    $say = ($say + $more) -join ", "; $ignore = (Get-Words $ui.Ignore) -join ", "
     if ($phrase -notmatch '\p{L}') { Show-Result "Type your wake word first" "" $false; $ui.Phrase.Focus() | Out-Null; return }
     $first = -not (Test-Path "$PSScriptRoot\.venv\Scripts\python.exe")
     if ($first) {
@@ -96,6 +109,7 @@ function Start-Work([string]$What) {
     if (-not (Find-Uv)) { $line += "Write-Host 'Installing uv...'; winget install --id astral-sh.uv -e --accept-source-agreements --accept-package-agreements | Out-Null; " }
     $line += "& $(& $q "$PSScriptRoot\make.ps1") $What $(& $q $phrase)"
     if ($say) { $line += " -Say $(& $q $say)" }
+    if ($ignore) { $line += " -Ignore $(& $q $ignore)" }
     $line += "; exit `$LASTEXITCODE"
     $env:PYTHONUNBUFFERED = "1"
     $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($line))
@@ -103,7 +117,7 @@ function Start-Work([string]$What) {
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $script:job.Handle      # so its exit code can be read later
     $script:doing = $What; $script:started = Get-Date
-    foreach ($b in "Listen", "Make", "Phrase", "Say") { $ui[$b].IsEnabled = $false }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Say") { $ui[$b].IsEnabled = $false }
     $ui.Result.Visibility = "Collapsed"; $ui.Working.Visibility = "Visible"
     $ui.Bar.Value = 0; $ui.Bar.IsIndeterminate = $true
     $ui.Step.Text = if ($first) { "Setting up (only the first time)..." } else { "Starting..." }
@@ -114,7 +128,7 @@ function Stop-Work {
     $timer.Stop()
     [Win.Power]::SetThreadExecutionState(2147483648) | Out-Null
     $script:job = $null
-    foreach ($b in "Listen", "Make", "Phrase", "Say") { $ui[$b].IsEnabled = $true }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Say") { $ui[$b].IsEnabled = $true }
     $ui.Working.Visibility = "Collapsed"
 }
 # The steps of make.ps1's output, and where each one starts and ends on the bar.
