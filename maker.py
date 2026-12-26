@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import threading
+from itertools import zip_longest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -51,13 +52,29 @@ def words(text: str) -> list[str]:
     return [t.strip() for t in (text or "").split(",") if t.strip()]
 
 
-def ignored(text: str) -> list[str]:
-    """The phrases in --ignore. A single word also the way people call someone: "gladys" -> "hey gladys", "gladys please"..."""
+def spellings(a: argparse.Namespace) -> list[str]:
+    """How the voices read the wake word: every way in --say, or else the phrase itself."""
+    return list({s.lower(): s for s in words(a.say)}.values()) or [a.phrase]
+
+
+def ignored(text: str, wake: list[str]) -> list[str]:
+    """The phrases in --ignore. A single word also the way people call someone: "gladys" -> "hey gladys", "gladys please"...
+    `wake`: the wake word in all its ways, which can't be ignored."""
+    from livekit.wakeword_train.config import says_phrase
+
     found = [p.lower() for p in words(text)]
-    for p in list(found):
-        if " " not in p:
-            found += [f"hey {p}", f"hi {p}", f"okay {p}", f"{p} please"]
-    return list(dict.fromkeys(found))
+    for p in found:
+        if clash := next((w for w in wake if says_phrase(p, w)), None):
+            raise RuntimeError(f'"{p}" can\'t be ignored, because it has the wake word "{clash}" in it.')
+    more = [m for p in found if " " not in p for m in (f"hey {p}", f"hi {p}", f"okay {p}", f"{p} please")]
+    return list(dict.fromkeys(found + [m for m in more if not any(says_phrase(m, w) for w in wake)]))
+
+
+def says_any(text: str, ways: list[str]) -> bool:
+    """Whether `text` has one of these ways to say the wake word in it, going by sound."""
+    from livekit_wakeword_bench.text import phonetic_distance
+
+    return any(phonetic_distance(text, w) == 0 for w in ways)
 
 
 # --- Piper -----------------------------------------------------------------------------------------------------------
@@ -194,8 +211,8 @@ def replace(where, name: str, new) -> None:  # type: ignore[no-untyped-def]
     setattr(where, name, new)
 
 
-def use_free_voices(spellings: list[str]) -> None:
-    """Swaps LiveKit's paid voices for Piper's and Kokoro's. `spellings`: how the voices read the phrase."""
+def use_free_voices(ways: list[str]) -> None:
+    """Swaps LiveKit's paid voices for Piper's and Kokoro's. `ways`: how the voices read the phrase."""
     from importlib import import_module
 
     import numpy as np
@@ -245,11 +262,16 @@ def use_free_voices(spellings: list[str]) -> None:
     replace(generate, "load_voices", load_voices)
 
     class TextSampler(generate.TextSampler):
-        """Gives the phrases in --ignore their IGNORE_SHARE."""
+        """Gives the phrases in --ignore their IGNORE_SHARE, and never teaches a way to say the wake word as a mistake:
+        for "hey robot", LiveKit makes "robot" one, but it can be another way to say it."""
 
         def __init__(self, wake_word, positive_texts, hard_negatives, *more):  # type: ignore[no-untyped-def]
             super().__init__(wake_word, positive_texts, hard_negatives, *more)
             mine = set(hard_negatives)
+            keep = [i for i, (p, _) in enumerate(self.adv) if p in mine or not says_any(p, ways)]
+            self.adv, self.adv_weights = [self.adv[i] for i in keep], [self.adv_weights[i] for i in keep]
+            for name in ("filler", "carrier_after", "carrier_before"):
+                setattr(self, name, [t for t in getattr(self, name) if not says_any(t, ways)])
             count = sum(p in mine for p, _ in self.adv)
             rest = sum(w for w, (p, _) in zip(self.adv_weights, self.adv) if p not in mine)
             if count and rest:
@@ -262,7 +284,9 @@ def use_free_voices(spellings: list[str]) -> None:
     replace(pipeline, "phoneme_steered", lambda config: False)
     replace(pipeline, "phrase_problems", lambda config: [])
     replace(pipeline, "_check_tts_access", lambda config: None)
-    replace(pipeline, "_positive_texts", lambda config, steered: [t for s in spellings for t in positive_texts(s)])
+    # all ways take turns ("Hey Robot", "Robot", "Hey Robot!", "Robot!"...), so the few samples of `listen` have each of them
+    texts = [t for turn in zip_longest(*map(positive_texts, ways)) for t in turn if t]
+    replace(pipeline, "_positive_texts", lambda config, steered: texts)
     for key in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"):
         os.environ[key] = "not-used"
 
@@ -273,7 +297,7 @@ def config_for(a: argparse.Namespace):  # type: ignore[no-untyped-def]
     # A relative folder on purpose: with a full Windows path, LiveKit's clip cache replaces the folder with the voices.
     os.chdir(HERE)
     return WakeWordConfig(
-        wakeword=a.phrase, hard_negatives=ignored(a.ignore), output_dir=Path("models"), data_dir=Path("data") / slug(a.phrase),
+        wakeword=a.phrase, hard_negatives=ignored(a.ignore, [a.phrase, *spellings(a)]), output_dir=Path("models"), data_dir=Path("data") / slug(a.phrase),
         concurrency=max(2, (os.cpu_count() or 4) // 2), steps=a.steps,
         n_positive=round(1000 * a.clips), n_confusable=round(1000 * a.clips), n_sentence=round(300 * a.clips),
     )
@@ -367,8 +391,8 @@ def check(a: argparse.Namespace) -> None:
         model.reset()
         return max(list(model.predict(x[i : i + STEP].astype(np.float32)).values())[0] for i in range(0, len(x), STEP))
 
-    said = [t for s in (words(a.say) or [a.phrase]) for t in (s, s + "!", s + "?")]
-    alike = [p for p, _ in adversarial_phrases(a.phrase)[:40]] + words(a.ignore)
+    said = [t for s in spellings(a) for t in (s, s + "!", s + "?")]
+    alike = [p for p, _ in adversarial_phrases(a.phrase) if not says_any(p, spellings(a))][:40] + words(a.ignore)
     results = {}
     for what, texts in (("the wake word", said * 4), ("words that sound like it", alike), ("everyday sentences", FILLER_SPEECH[:40])):
         for where, snr in (("quiet", None), ("noisy", 5.0)):
@@ -385,7 +409,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Free LiveKit WakeWord 2 models with free voices")
     p.add_argument("command", choices=["listen", "make", "check"])
     p.add_argument("phrase", help='the wake word, e.g. "hey robot"')
-    p.add_argument("--say", default="", help='how the voices should read it, if they say it wrong; commas between several')
+    p.add_argument("--say", default="", help='how the voices should read it, if they say it wrong or there are several ways; commas between')
     p.add_argument("--ignore", default="", help='phrases that must not wake it, commas between, e.g. "hey rabbit, robert"')
     p.add_argument("--clips", type=float, default=CLIPS, help="more (3) or fewer (1) voice clips")
     p.add_argument("--sensitivity", type=float, default=SENSITIVITY, help="0.5 = LiveKit's own; lower wakes up more easily")
@@ -400,7 +424,7 @@ def main() -> None:
         p.error("--sensitivity goes from 0.1 (very sensitive) to 0.9")
     if a.command == "check" and not a.model:
         p.error("check needs --model")
-    use_free_voices(words(a.say) or [a.phrase])
+    use_free_voices(spellings(a))
     try:
         {"listen": listen, "make": make, "check": check}[a.command](a)
     except RuntimeError as e:  # LiveKit's own messages say what to fix
