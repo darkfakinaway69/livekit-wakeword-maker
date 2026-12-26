@@ -32,6 +32,9 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
     <Label Target="{Binding ElementName=Ignore}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">Don't wake up for (optional)</Label>
     <TextBox x:Name="Ignore" Margin="0,8,0,0" MaxLength="300"/>
     <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">Words that sound like it. Put commas between them. For example: rabbit, robert</TextBlock>
+    <Label Target="{Binding ElementName=Level}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">How easily should it wake up?</Label>
+    <ComboBox x:Name="Level" Margin="0,8,0,0" Padding="10,8"/>
+    <TextBlock x:Name="LevelHint" Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap"/>
     <Grid Margin="0,20,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <Button x:Name="Listen">Listen first</Button>
       <Button x:Name="Make" Grid.Column="2" Background="#1F5FD0" Foreground="White" FontWeight="SemiBold">Make it</Button>
@@ -83,6 +86,16 @@ function Read-Log {
 }
 function Find-Uv { [bool]((Get-Command uv -ErrorAction SilentlyContinue) -or (Test-Path "$env:LOCALAPPDATA\Microsoft\WinGet\Links\uv.exe")) }
 
+# How easily it wakes up: make.ps1's -Sensitivity, and how "hey jarvis" did with each (2026-12-26, new clips, two thirds with noise).
+$levels = @(
+    @{ value = 0.4; name = "Very easily"; hint = "For a noisy car, or if it often misses you. In our test it heard 99% of `"hey jarvis`", and 16% of very similar words woke it." },
+    @{ value = 0.5; name = "Easily"; hint = "LiveKit's own setting. In our test it heard 98% of `"hey jarvis`", and 13% of very similar words woke it." },
+    @{ value = 0.6; name = "Balanced (recommended)"; hint = "The best mix. In our test it heard 96% of `"hey jarvis`", and 9% of very similar words woke it." },
+    @{ value = 0.7; name = "Strictly"; hint = "If it keeps waking up by mistake. In our test it heard 93% of `"hey jarvis`", and 7% of very similar words woke it." })
+foreach ($l in $levels) { $ui.Level.Items.Add($l.name) | Out-Null }
+$ui.Level.Add_SelectionChanged({ $ui.LevelHint.Text = $levels[$ui.Level.SelectedIndex].hint })
+$ui.Level.SelectedIndex = 2
+
 # Words with commas between them: only letters, digits, ' and -, without empty parts.
 function Get-Words([string]$Text) {
     @($Text -split "," | ForEach-Object { ($_ -replace '[^\p{L}\p{Nd}'' -]', ' ' -replace '\s+', ' ').Trim(" -") } | Where-Object { $_ -match '\p{L}' })
@@ -111,6 +124,9 @@ function Show-Stats {
         $n = $r.results.($k[0])
         if ($n) { $text += "`n$([char]0x2022) $($k[1]): $($n.quiet[0])/$($n.quiet[1]), with noise $($n.noisy[0])/$($n.noisy[1])" }
     }
+    $level = $levels | Where-Object { $r.sensitivity -and [Math]::Abs($_.value - $r.sensitivity) -lt 0.01 }
+    if ($level) { $name = ($level.name -split " \(")[0].ToLower(); $text += "`n$([char]0x2022) Made to wake up: $name" }
+    elseif ($r.sensitivity) { $text += "`n$([char]0x2022) Sensitivity: $($r.sensitivity)" }
     $ui.Stats.Text = $text
 }
 # Fills the list with the files in models, and picks $Name (or keeps what was picked).
@@ -168,6 +184,7 @@ function Start-Work([string]$What, $Words, [string]$Model) {
     $line += "& $(& $q "$PSScriptRoot\make.ps1") $What $(& $q $phrase)"
     if ($say) { $line += " -Say $(& $q $say)" }
     if ($ignore) { $line += " -Ignore $(& $q $ignore)" }
+    if ($What -eq "make") { $line += " -Sensitivity $($levels[$ui.Level.SelectedIndex].value.ToString([cultureinfo]::InvariantCulture))" }
     if ($Model) { $line += " -NoUpdate -Model $(& $q "$PSScriptRoot\models\$Model.onnx")" }
     $line += "; exit `$LASTEXITCODE"
     $env:PYTHONUNBUFFERED = "1"
@@ -176,7 +193,7 @@ function Start-Work([string]$What, $Words, [string]$Model) {
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $script:job.Handle      # so its exit code can be read later
     $script:doing = $What; $script:started = Get-Date
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Say", "Files", "Test") { $ui[$b].IsEnabled = $false }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Say", "Files", "Test") { $ui[$b].IsEnabled = $false }
     $ui.Result.Visibility = "Collapsed"; $ui.Working.Visibility = "Visible"
     $ui.Bar.Value = 0; $ui.Bar.IsIndeterminate = $true
     $ui.Step.Text = if ($first) { "Setting up (only the first time)..." } else { "Starting..." }
@@ -187,7 +204,7 @@ function Stop-Work {
     $timer.Stop()
     [Win.Power]::SetThreadExecutionState(2147483648) | Out-Null
     $script:job = $null
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Say", "Files", "Test") { $ui[$b].IsEnabled = $true }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Say", "Files", "Test") { $ui[$b].IsEnabled = $true }
     $ui.Working.Visibility = "Collapsed"
 }
 # The steps of make.ps1's output, and where each one starts and ends on the bar.

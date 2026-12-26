@@ -12,7 +12,7 @@ Needs about 15 GB of free space. The first run downloads several GB; after that 
 ### The easy way
 Download this project (**Code › Download ZIP**), unpack it, and double-click **Wake Word Maker.cmd**. Type your phrase, press **Listen first** to hear it, then **Make it**. The first time it asks before it downloads anything.
 
-Two boxes are optional, with commas between the words: **Other ways to say it** (one file that wakes up to all of them, for example "hey robot" and "robot") and **Don't wake up for** (words that sound like it).
+Two boxes are optional, with commas between the words: **Other ways to say it** (one file that wakes up to all of them, for example "hey robot" and "robot") and **Don't wake up for** (words that sound like it). **How easily should it wake up?** is best left on Balanced; change it if the wake word misses you or wakes up by mistake, and make it again.
 
 At the bottom, **How well do your wake words work?** shows how each file in `models` did in its test, and **Test it** tests one again.
 
@@ -34,7 +34,7 @@ At the bottom, **How well do your wake words work?** shows how each file in `mod
 
 Something keeps waking it? Make it again with `-Ignore "rabbit, robert"`: a quarter of the "don't wake up" practice then goes to those words, also as "hey rabbit" and so on.
 
-It misses you too often, or wakes up too easily? `-Sensitivity` is 0.4; 0.3 wakes up more easily, 0.5 (LiveKit's own) less. More voice clips: `-Clips 3`.
+It misses you too often, or wakes up too easily? `-Sensitivity` is 0.6; 0.5 (LiveKit's own) or 0.4 wakes up more easily, 0.7 less. More voice clips: `-Clips 3`.
 
 ## Use it in BYD Destroyer Assistant
 Version 1.1.12.dev-1 or newer: copy the `.onnx` to the car, then **Settings › Wake word › Wake word model › Import file**.

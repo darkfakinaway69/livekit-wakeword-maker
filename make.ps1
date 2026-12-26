@@ -7,7 +7,7 @@
 param(
     [Parameter(Mandatory, Position = 0)][ValidateSet("listen", "make", "check")][string]$Command,
     [Parameter(Mandatory, Position = 1)][string]$Phrase,
-    [string]$Say = "", [string]$Ignore = "", [double]$Clips = 2, [double]$Sensitivity = 0.4, [int]$Steps = 5000, [string]$Model = "",
+    [string]$Say = "", [string]$Ignore = "", [double]$Clips = 2, [double]$Sensitivity = 0.6, [int]$Steps = 5000, [string]$Model = "",
     [switch]$NoUpdate, [string]$Version = ""
 )
 $ErrorActionPreference = "Stop"
