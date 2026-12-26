@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import hashlib
 import json
 import os
@@ -28,7 +29,10 @@ STEP = 1280  # 80 ms
 # Found with "Hey Glados" (2026-12-25: fewer misses and far fewer mistakes than LiveKit's own settings)
 CLIPS = 2.0  # times LiveKit's number of voice clips
 IGNORE_SHARE = 0.25  # of the "must not wake it" practice goes to the phrases in --ignore; LiveKit gives them only a few percent
-SENSITIVITY = 0.4  # what scored this much with LiveKit's setting now scores 0.5, which wakes it. Lower = more sensitive
+# Found with "Hey Jarvis" (2026-12-26: about as many heard as LiveKit's own Hey Jarvis, with 25% fewer mistakes)
+ALIKE_CLIPS = 2.0  # times that again for the clips of words that sound like it
+ALIKE_ROWS = 48  # of each training batch are such clips; LiveKit has 16 of 256
+SENSITIVITY = 0.6  # what scored this much with LiveKit's setting now scores 0.5, which wakes it. Lower = more sensitive
 
 # Voices, all free to use for any purpose. Clips are shared out evenly over the groups, then over the speakers in each.
 # Piper: huggingface.co/rhasspy/piper-voices (CC BY 4.0, CC0 and public domain ones only)
@@ -220,7 +224,7 @@ def use_free_voices(ways: list[str]) -> None:
     from livekit_wakeword_bench.scaffold import positive_texts
     from livekit_wakeword_bench.voices import Voice
 
-    from livekit.wakeword_train import pipeline
+    from livekit.wakeword_train import loop, pipeline
 
     # import_module: the package also has functions called generate and preview, which hide the files of that name
     generate, preview, tts = (import_module(f"livekit_wakeword_bench.{m}") for m in ("generate", "preview", "tts"))
@@ -284,6 +288,10 @@ def use_free_voices(ways: list[str]) -> None:
     replace(pipeline, "phoneme_steered", lambda config: False)
     replace(pipeline, "phrase_problems", lambda config: [])
     replace(pipeline, "_check_tts_access", lambda config: None)
+    if not hasattr(loop.TrainConfig, "n_adv"):
+        replace(loop.TrainConfig, "n_adv", None)  # stops, and says so
+    train = loop.train
+    replace(loop, "train", lambda det, data, cfg, **more: train(det, data, dataclasses.replace(cfg, n_adv=ALIKE_ROWS), **more))
     # all ways take turns ("Hey Robot", "Robot", "Hey Robot!", "Robot!"...), so the few samples of `listen` have each of them
     texts = [t for turn in zip_longest(*map(positive_texts, ways)) for t in turn if t]
     replace(pipeline, "_positive_texts", lambda config, steered: texts)
@@ -299,7 +307,7 @@ def config_for(a: argparse.Namespace):  # type: ignore[no-untyped-def]
     return WakeWordConfig(
         wakeword=a.phrase, hard_negatives=ignored(a.ignore, [a.phrase, *spellings(a)]), output_dir=Path("models"), data_dir=Path("data") / slug(a.phrase),
         concurrency=max(2, (os.cpu_count() or 4) // 2), steps=a.steps,
-        n_positive=round(1000 * a.clips), n_confusable=round(1000 * a.clips), n_sentence=round(300 * a.clips),
+        n_positive=round(1000 * a.clips), n_confusable=round(1000 * a.clips * ALIKE_CLIPS), n_sentence=round(300 * a.clips),
     )
 
 
@@ -373,11 +381,19 @@ def save_results(a: argparse.Namespace, results: dict[str, dict[str, list[int]]]
     """models/hey_robot.json, next to the model: what it was tested with and how it did, for the window (app.ps1)."""
     from datetime import datetime
 
+    path = Path(a.model).with_suffix(".json")
     data = {"phrase": a.phrase, "say": a.say, "ignore": a.ignore}
+    if a.command == "make":
+        data["sensitivity"] = a.sensitivity
+    else:  # a check doesn't know how the model was made, but an earlier make wrote it down
+        try:
+            data["sensitivity"] = json.loads(path.read_text(encoding="utf-8"))["sensitivity"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     if results:
         data |= {"tested": datetime.now().strftime("%Y-%m-%d %H:%M"), "results": results}
     try:
-        Path(a.model).with_suffix(".json").write_text(json.dumps(data, indent=1), encoding="ascii")
+        path.write_text(json.dumps(data, indent=1), encoding="ascii")
     except OSError as e:
         print(f"Couldn't save the results: {e}")
 
