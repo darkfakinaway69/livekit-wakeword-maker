@@ -32,7 +32,7 @@ At the bottom, **How well do your wake words work?** shows how each file in `mod
    ```
    You get `models\hey_robot.onnx`, and a quick check of how often it woke up when it should and shouldn't. The results are kept in `models\hey_robot.json`. To check a file again: `make.ps1 check "hey robot" -Model models\hey_robot.onnx`.
 
-Something keeps waking it? Make it again with `-Ignore "rabbit, robert"`: a quarter of the "don't wake up" practice then goes to those words, also as "hey rabbit" and so on.
+Something keeps waking it? Make it again with `-Ignore "rabbit, robert"`: at least a quarter of the "don't wake up" practice then goes to those words, also as "hey rabbit" and so on, and most of it to the ones that sound closest to the wake word.
 
 It misses you too often, or wakes up too easily? `-Sensitivity` is 0.6; 0.5 (LiveKit's own) or 0.4 wakes up more easily, 0.7 less. More voice clips: `-Clips 3`.
 
