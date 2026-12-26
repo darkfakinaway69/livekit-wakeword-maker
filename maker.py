@@ -28,7 +28,8 @@ STEP = 1280  # 80 ms
 
 # Found with "Hey Glados" (2026-12-25: fewer misses and far fewer mistakes than LiveKit's own settings)
 CLIPS = 2.0  # times LiveKit's number of voice clips
-IGNORE_SHARE = 0.25  # of the "must not wake it" practice goes to the phrases in --ignore; LiveKit gives them only a few percent
+IGNORE_SHARE = 0.25  # of the "must not wake it" practice goes to the phrases in --ignore, at least; LiveKit gives them only a few percent
+PRACTICE = f"2, {IGNORE_SHARE}"  # change the number when TextSampler or practice() changes, so old clips are not used again
 # Found with "Hey Jarvis" (2026-12-26: about as many heard as LiveKit's own Hey Jarvis, with 25% fewer mistakes)
 ALIKE_CLIPS = 2.0  # times that again for the clips of words that sound like it
 ALIKE_ROWS = 48  # of each training batch are such clips; LiveKit has 16 of 256
@@ -203,6 +204,43 @@ def say(voice: str, text: str, speed: float, rate: int, seed: str = ""):  # type
     return PIPER.say(name, int(speaker), text, speed, rate, seed)
 
 
+# --- How much two phrases sound alike -------------------------------------------------------------------------------
+
+VOWELS = set("aeiouyæɐɑɒɔəɚɛɜɝɪʊʌᵻ")
+PAIRS = {frozenset(p) for p in ("kɡ", "pb", "td", "ɾt", "ɾd", "fv", "sz", "ʃʒ", "θð")}  # made the same way, with and without voice
+
+
+def sounds(texts: list[str]) -> list[str]:
+    """The sounds in each text, one letter per sound, the way the voices say it. Knows made-up words too."""
+    from piper.phonemize_espeak import EspeakPhonemizer
+
+    espeak = EspeakPhonemizer()
+    return ["".join(c for s in espeak.phonemize("en-us", t) for part in s for c in part if c.isalpha() and c not in "ˈˌː") for t in texts]
+
+
+def sound_distance(text: str, wake: str) -> float:
+    """How many sounds differ between `wake` and the part of `text` closest to it. Sounds that are much alike count half."""
+
+    def cost(a: str, b: str) -> float:
+        return 0.0 if a == b else 0.5 if frozenset((a, b)) in PAIRS or (a in VOWELS and b in VOWELS) else 1.0
+
+    row = [float(j) for j in range(len(wake) + 1)]
+    best = row[-1]
+    for t in text:
+        new = [0.0]
+        for j, w in enumerate(wake, 1):
+            new.append(min(row[j] + 1, new[j - 1] + 1, row[j - 1] + cost(t, w)))
+        row, best = new, min(best, new[-1])
+    return best
+
+
+def practice(phrases: list[str], ways: list[str]) -> list[float]:
+    """How much of the practice each phrase in --ignore gets: the closer it sounds to the wake word, the more."""
+    said = sounds([*phrases, *ways])
+    wake = said[len(phrases) :]
+    return [1 / max(0.5, min(sound_distance(t, w) for w in wake)) ** 2 for t in said[: len(phrases)]]
+
+
 # --- LiveKit's tools, with the free voices ---------------------------------------------------------------------------
 
 
@@ -279,10 +317,27 @@ def use_free_voices(ways: list[str]) -> None:
             count = sum(p in mine for p, _ in self.adv)
             rest = sum(w for w, (p, _) in zip(self.adv_weights, self.adv) if p not in mine)
             if count and rest:
-                each = rest * IGNORE_SHARE / (1 - IGNORE_SHARE) / count
-                self.adv_weights = [each if p in mine else w for w, (p, _) in zip(self.adv_weights, self.adv)]
+                # LiveKit may find only a few phrases itself (one for a word that's not in its dictionary): they get no more than their part
+                share = max(IGNORE_SHARE, count / len(self.adv))
+                close = practice([p for p, _ in self.adv], ways)
+                each = rest * share / (1 - share) / sum(c for c, (p, _) in zip(close, self.adv) if p in mine)
+                self.adv_weights = [each * c if p in mine else w for c, w, (p, _) in zip(close, self.adv_weights, self.adv)]
 
     replace(generate, "TextSampler", TextSampler)
+    # LiveKit uses the clips of the last time again if the words are the same, also when they were shared out in another way
+    stale, clips = pipeline._stale, pipeline._generate
+
+    def _stale(out, *more):  # type: ignore[no-untyped-def]
+        made = out / "practice.txt"
+        same = made.exists() and made.read_text() == PRACTICE
+        return stale(out, *more) or (None if same else "the practice changed")
+
+    def _generate(config, out, *more, **counts):  # type: ignore[no-untyped-def]
+        clips(config, out, *more, **counts)
+        (out / "practice.txt").write_text(PRACTICE)
+
+    replace(pipeline, "_stale", _stale)
+    replace(pipeline, "_generate", _generate)
     replace(generate, "speed_kwargs", lambda model, speed: {"speed": speed})  # all of them can speak faster or slower
     # they read plain text (espeak knows how to say made-up words too), and need no LiveKit account
     replace(pipeline, "phoneme_steered", lambda config: False)
