@@ -1,6 +1,7 @@
 # Makes a wake word on this PC. First time: installs everything it needs into this folder (.venv, several GB).
 #   .\make.ps1 listen "hey robot"      voice samples to check first
 #   .\make.ps1 make   "hey robot"      the wake word -> models\hey_robot.onnx
+#   .\make.ps1 check  "hey robot" -Model models\hey_robot.onnx    only the check
 # Every run first updates to LiveKit's newest trainer. -NoUpdate skips that; -Version 2.2.0 uses that version.
 [CmdletBinding(PositionalBinding = $false)]
 param(

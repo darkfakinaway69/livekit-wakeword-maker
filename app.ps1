@@ -22,7 +22,7 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
     </Style>
     <Style TargetType="TextBox"><Setter Property="Padding" Value="10,8"/><Setter Property="BorderBrush" Value="#8A93A3"/><Setter Property="Background" Value="White"/></Style>
   </Window.Resources>
-  <StackPanel Margin="28,24,28,28">
+  <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="28,24,28,28">
     <Label Target="{Binding ElementName=Phrase}" Padding="0" FontWeight="SemiBold">Your wake word</Label>
     <TextBox x:Name="Phrase" Margin="0,8,0,0" FontSize="20" MaxLength="60"/>
     <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">English, two or three words work best. For example: hey robot</TextBlock>
@@ -52,10 +52,18 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
       <TextBlock x:Name="ResultText" Margin="0,8,0,0" TextWrapping="Wrap"/>
       <Button x:Name="Open" Margin="0,14,0,0" HorizontalAlignment="Left">Show the file</Button>
     </StackPanel>
-  </StackPanel>
+    <StackPanel x:Name="Made" Visibility="Collapsed" Margin="0,24,0,0">
+      <Border Height="1" Background="#DDE2EB" Margin="0,0,0,18"/>
+      <Label Target="{Binding ElementName=Files}" Padding="0" FontWeight="SemiBold">How well do your wake words work?</Label>
+      <DockPanel Margin="0,8,0,0"><Button x:Name="Test" DockPanel.Dock="Right" Margin="12,0,0,0" Padding="14,7">Test it</Button>
+        <ComboBox x:Name="Files" Padding="10,8" VerticalContentAlignment="Center"/></DockPanel>
+      <TextBlock x:Name="Stats" Margin="0,12,0,0" TextWrapping="Wrap"/>
+    </StackPanel>
+  </StackPanel></ScrollViewer>
 </Window>
 '@
 $window = [Windows.Markup.XamlReader]::Load((New-Object Xml.XmlNodeReader $xaml))
+$window.MaxHeight = [Windows.SystemParameters]::WorkArea.Height      # it scrolls on a small screen
 $ui = @{}
 $xaml.SelectNodes("//*[@*[local-name()='Name']]") | ForEach-Object { $n = $_.GetAttribute("Name", "http://schemas.microsoft.com/winfx/2006/xaml"); if ($n -and $window.FindName($n)) { $ui[$n] = $window.FindName($n) } }
 
@@ -75,16 +83,66 @@ function Read-Log {
 }
 function Find-Uv { [bool]((Get-Command uv -ErrorAction SilentlyContinue) -or (Test-Path "$env:LOCALAPPDATA\Microsoft\WinGet\Links\uv.exe")) }
 
-# What was typed in a box with commas: only letters, digits, ' and -, without empty parts.
-function Get-Words($Box) {
-    @($Box.Text -split "," | ForEach-Object { ($_ -replace '[^\p{L}\p{Nd}'' -]', ' ' -replace '\s+', ' ').Trim(" -") } | Where-Object { $_ -match '\p{L}' })
+# Words with commas between them: only letters, digits, ' and -, without empty parts.
+function Get-Words([string]$Text) {
+    @($Text -split "," | ForEach-Object { ($_ -replace '[^\p{L}\p{Nd}'' -]', ' ' -replace '\s+', ' ').Trim(" -") } | Where-Object { $_ -match '\p{L}' })
 }
-function Start-Work([string]$What) {
+# What is in the boxes: the phrase, how the voices say it, and what to ignore.
+function Read-Boxes {
     $phrase = ($ui.Phrase.Text -replace '[^\p{L}\p{Nd}'' -]', ' ' -replace '\s+', ' ').Trim(" -")
-    $say = @(if ($ui.SamplesBox.Visibility -eq "Visible") { Get-Words $ui.Say })
-    $more = @(Get-Words $ui.More)
+    $say = @(if ($ui.SamplesBox.Visibility -eq "Visible") { Get-Words $ui.Say.Text })
+    $more = @(Get-Words $ui.More.Text)
     if ($more -and -not $say) { $say = @($phrase) }      # -Say replaces the phrase, so it has to be in there too
-    $say = ($say + $more) -join ", "; $ignore = (Get-Words $ui.Ignore) -join ", "
+    $say = ($say + $more) -join ", "
+    @{ phrase = $phrase; say = $say; ignore = (Get-Words $ui.Ignore.Text) -join ", " }
+}
+
+# The results maker.py saved next to a model; $null if there are none.
+function Read-Results([string]$Name) {
+    try { Get-Content -LiteralPath "$PSScriptRoot\models\$Name.json" -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json } catch { $null }
+}
+function Show-Stats {
+    $r = if ($ui.Files.SelectedItem) { Read-Results $ui.Files.SelectedItem }
+    $ui.Test.Content = if ($r.results) { "Test it again" } else { "Test it" }
+    if (-not $r.results) { $ui.Stats.Text = "Not tested yet."; return }
+    $ways = if ($r.say) { $r.say } else { $r.phrase }
+    $text = "Tested on $($r.tested) with computer voices it never heard, saying: $ways"
+    foreach ($k in @(@("the wake word", "Heard your wake word"), @("words that sound like it", "Woke up to similar words"), @("everyday sentences", "Woke up to normal talk"))) {
+        $n = $r.results.($k[0])
+        if ($n) { $text += "`n$([char]0x2022) $($k[1]): $($n.quiet[0])/$($n.quiet[1]), with noise $($n.noisy[0])/$($n.noisy[1])" }
+    }
+    $ui.Stats.Text = $text
+}
+# Fills the list with the files in models, and picks $Name (or keeps what was picked).
+function Update-Files([string]$Name = $ui.Files.SelectedItem) {
+    $names = @(Get-ChildItem "$PSScriptRoot\models" -Filter *.onnx -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | ForEach-Object BaseName)
+    $ui.Files.Items.Clear()
+    foreach ($n in $names) { $ui.Files.Items.Add($n) | Out-Null }
+    $ui.Files.SelectedIndex = [Math]::Max(0, [array]::IndexOf($names, $Name))
+    $ui.Made.Visibility = if ($names) { "Visible" } else { "Collapsed" }
+    Show-Stats
+}
+# A file without saved words (made before they were saved, or somewhere else): are the ones in the boxes right?
+function Confirm-Words($Words) {
+    $ways = if ($Words.say) { $Words.say } else { $Words.phrase }
+    [Windows.MessageBox]::Show($window, "Which words wake up `"$($ui.Files.SelectedItem)`"? It will be tested with:`n`n$ways`n`nNot right? Press Cancel, type them in the boxes at the top, then test again.", "Test it", "OKCancel") -eq "OK"
+}
+function Start-Test {
+    $name = $ui.Files.SelectedItem
+    if (-not $name) { return }
+    if (-not (Test-Path -LiteralPath "$PSScriptRoot\models\$name.onnx")) { Update-Files; return }
+    $r = Read-Results $name
+    if ($r.phrase) {
+        $words = @{ phrase = "$($r.phrase)"; say = "$($r.say)"; ignore = "$($r.ignore)" }
+    } else {
+        $words = Read-Boxes
+        if ($words.phrase -notmatch '\p{L}') { $words = @{ phrase = ($name -replace "[_\W]+", " ").Trim(); say = ""; ignore = "" } }
+        if (-not (Confirm-Words $words)) { return }
+    }
+    Start-Work "check" $words $name
+}
+function Start-Work([string]$What, $Words, [string]$Model) {
+    $phrase = $Words.phrase; $say = $Words.say; $ignore = $Words.ignore
     if ($phrase -notmatch '\p{L}') { Show-Result "Type your wake word first" "" $false; $ui.Phrase.Focus() | Out-Null; return }
     $first = -not (Test-Path "$PSScriptRoot\.venv\Scripts\python.exe")
     if ($first) {
@@ -103,13 +161,14 @@ function Start-Work([string]$What) {
         }
     }
     New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
-    # One command line for a hidden PowerShell: uv if it's missing, then make.ps1. Only letters, digits, ' - and , get this far.
-    $q = { param($t) "'" + $t.Replace("'", "''") + "'" }
+    # One command line for a hidden PowerShell: uv if it's missing, then make.ps1. Everything in it is quoted.
+    $q = { param($t) "'" + [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($t) + "'" }
     $line = "`$ProgressPreference='SilentlyContinue'; "
     if (-not (Find-Uv)) { $line += "Write-Host 'Installing uv...'; winget install --id astral-sh.uv -e --accept-source-agreements --accept-package-agreements | Out-Null; " }
     $line += "& $(& $q "$PSScriptRoot\make.ps1") $What $(& $q $phrase)"
     if ($say) { $line += " -Say $(& $q $say)" }
     if ($ignore) { $line += " -Ignore $(& $q $ignore)" }
+    if ($Model) { $line += " -NoUpdate -Model $(& $q "$PSScriptRoot\models\$Model.onnx")" }
     $line += "; exit `$LASTEXITCODE"
     $env:PYTHONUNBUFFERED = "1"
     $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($line))
@@ -117,7 +176,7 @@ function Start-Work([string]$What) {
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $script:job.Handle      # so its exit code can be read later
     $script:doing = $What; $script:started = Get-Date
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Say") { $ui[$b].IsEnabled = $false }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Say", "Files", "Test") { $ui[$b].IsEnabled = $false }
     $ui.Result.Visibility = "Collapsed"; $ui.Working.Visibility = "Visible"
     $ui.Bar.Value = 0; $ui.Bar.IsIndeterminate = $true
     $ui.Step.Text = if ($first) { "Setting up (only the first time)..." } else { "Starting..." }
@@ -128,14 +187,15 @@ function Stop-Work {
     $timer.Stop()
     [Win.Power]::SetThreadExecutionState(2147483648) | Out-Null
     $script:job = $null
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Say") { $ui[$b].IsEnabled = $true }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Say", "Files", "Test") { $ui[$b].IsEnabled = $true }
     $ui.Working.Visibility = "Collapsed"
 }
 # The steps of make.ps1's output, and where each one starts and ends on the bar.
 $steps = @(
     @("download", "Downloading sounds (only the first time)", 0, 15), @(" tts", "Making the voices", 15, 25),
     @(" mix ", "Adding noise and rooms", 25, 30), @("train standard", "Training", 30, 95),
-    @("calibrate", "Finishing", 95, 97), @("export", "Finishing", 95, 97))
+    @("calibrate", "Finishing", 95, 97), @("export", "Finishing", 95, 97),
+    @(" check ", "Testing", 0, 100))
 function Show-Progress([string]$Text) {
     $m = [regex]::Matches($Text, '(?m)^  ([\w ]+): (?:(\d+)/(\d+)|\.\.\.)')
     if ($Text -match "Trained in") { $ui.Bar.IsIndeterminate = $false; $ui.Bar.Value = 97; $ui.Step.Text = "Checking how well it works"; return }
@@ -166,17 +226,11 @@ function Complete-Work {
         $ui.SamplesBox.Visibility = "Visible"
     } elseif ($what -eq "make" -and $code -eq 0 -and $text -match '(?m)^Trained in .+?: (.+?)\s*$') {
         $script:file = $Matches[1]
-        $n = @{}
-        foreach ($m in [regex]::Matches($text, '(?m)^  (.+?), (?:quiet|noisy): woke up (\d+) of (\d+) times')) {
-            $k = $m.Groups[1].Value; if (-not $n[$k]) { $n[$k] = @(0, 0) }
-            $n[$k][0] += [int]$m.Groups[2].Value; $n[$k][1] += [int]$m.Groups[3].Value
-        }
-        $say = "Tested with computer voices it never heard:"
-        foreach ($k in @(@("the wake word", "Heard your wake word"), @("words that sound like it", "Woke up to similar words"), @("everyday sentences", "Woke up to normal talk"))) {
-            if ($n[$k[0]]) { $say += "`n$([char]0x2022) $($k[1]): $($n[$k[0]][0]) of $($n[$k[0]][1])" }
-        }
-        Show-Result "Done: $(Split-Path $script:file -Leaf)" "$say`n`nNow try it with your own voice." $true
+        Show-Result "Done: $(Split-Path $script:file -Leaf)" "See below how it did in the test. Now try it with your own voice." $true
+        Update-Files ([IO.Path]::GetFileNameWithoutExtension($script:file))
         $window.Activate() | Out-Null
+    } elseif ($what -eq "check" -and $code -eq 0) {
+        Show-Stats
     } else {
         $err = if (Test-Path "$log.err") { Get-Content "$log.err" -Encoding UTF8 -Tail 300 } else { @() }
         $why = @($err + ($text -split "`r?`n") | Where-Object { $_ -match "^(Stopped: |\w*Error: |error: )" } | Select-Object -Last 1)
@@ -190,13 +244,16 @@ $timer.Add_Tick({ if ($script:job.HasExited) { Complete-Work } else { Show-Progr
 # Only this window's own work: the hidden PowerShell and what it started.
 function Stop-Job2 { & taskkill /T /F /PID $script:job.Id *> $null }
 
-$ui.Listen.Add_Click({ Start-Work "listen" })
-$ui.Make.Add_Click({ Start-Work "make" })
+$ui.Listen.Add_Click({ Start-Work "listen" (Read-Boxes) })
+$ui.Make.Add_Click({ Start-Work "make" (Read-Boxes) })
+$ui.Test.Add_Click({ Start-Test })
+$ui.Files.Add_SelectionChanged({ Show-Stats })
 $ui.Cancel.Add_Click({ if ($script:job) { Stop-Job2; Stop-Work; Show-Result "Stopped" "" $false } })
 $ui.Open.Add_Click({ Start-Process explorer.exe "/select,`"$script:file`"" })
 $window.Add_Closing({
     if (-not $script:job) { return }
     if ([Windows.MessageBox]::Show($window, "It's still working. Stop it?", "Wake Word Maker", "YesNo") -eq "Yes") { Stop-Job2; Stop-Work } else { $_.Cancel = $true }
 })
+Update-Files
 $ui.Phrase.Focus() | Out-Null
 $window.ShowDialog() | Out-Null

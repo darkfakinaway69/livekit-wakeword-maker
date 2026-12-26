@@ -14,6 +14,8 @@ Download this project (**Code › Download ZIP**), unpack it, and double-click *
 
 Two boxes are optional, with commas between the words: **Other ways to say it** (one file that wakes up to all of them, for example "hey robot" and "robot") and **Don't wake up for** (words that sound like it).
 
+At the bottom, **How well do your wake words work?** shows how each file in `models` did in its test, and **Test it** tests one again.
+
 ### With commands
 1. Install uv (once), then open a new PowerShell window:
    ```powershell
@@ -28,7 +30,7 @@ Two boxes are optional, with commas between the words: **Other ways to say it** 
    ```powershell
    powershell -ExecutionPolicy Bypass -File make.ps1 make "hey robot"
    ```
-   You get `models\hey_robot.onnx`, and a quick check of how often it woke up when it should and shouldn't.
+   You get `models\hey_robot.onnx`, and a quick check of how often it woke up when it should and shouldn't. The results are kept in `models\hey_robot.json`. To check a file again: `make.ps1 check "hey robot" -Model models\hey_robot.onnx`.
 
 Something keeps waking it? Make it again with `-Ignore "rabbit, robert"`: a quarter of the "don't wake up" practice then goes to those words, also as "hey rabbit" and so on.
 
