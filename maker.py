@@ -362,10 +362,24 @@ def make(a: argparse.Namespace) -> None:
     more_sensitive(Path(model), a.sensitivity)
     print(f"\nTrained in {(time.time() - t) / 60:.1f} min: {Path(model).resolve()}", flush=True)
     a.model = str(model)
+    save_results(a)  # already now, so results of an older file with this name are never shown for the new one
     check(a)
 
 
 # --- the quick check -------------------------------------------------------------------------------------------------
+
+
+def save_results(a: argparse.Namespace, results: dict[str, dict[str, list[int]]] | None = None) -> None:
+    """models/hey_robot.json, next to the model: what it was tested with and how it did, for the window (app.ps1)."""
+    from datetime import datetime
+
+    data = {"phrase": a.phrase, "say": a.say, "ignore": a.ignore}
+    if results:
+        data |= {"tested": datetime.now().strftime("%Y-%m-%d %H:%M"), "results": results}
+    try:
+        Path(a.model).with_suffix(".json").write_text(json.dumps(data, indent=1), encoding="ascii")
+    except OSError as e:
+        print(f"Couldn't save the results: {e}")
 
 
 def check(a: argparse.Namespace) -> None:
@@ -393,15 +407,21 @@ def check(a: argparse.Namespace) -> None:
 
     said = [t for s in spellings(a) for t in (s, s + "!", s + "?")]
     alike = [p for p, _ in adversarial_phrases(a.phrase) if not says_any(p, spellings(a))][:40] + words(a.ignore)
-    results = {}
-    for what, texts in (("the wake word", said * 4), ("words that sound like it", alike), ("everyday sentences", FILLER_SPEECH[:40])):
+    sets = {"the wake word": said * 4, "words that sound like it": alike, "everyday sentences": FILLER_SPEECH[:40]}
+    todo = [(what, v, t, i) for what, texts in sets.items() for v in CHECK_VOICES for i, t in enumerate(texts)]
+    results = {what: {"quiet": [0, 0], "noisy": [0, 0]} for what in sets}  # [woke up, times]
+    for done, (what, v, t, i) in enumerate(todo):
+        if done % 20 == 0:
+            print(f"  check: {done}/{len(todo)}", flush=True)
+        audio = say(v, t, float(r.uniform(0.85, 1.2)), RATE, seed=f"{v}{t}{i}")
         for where, snr in (("quiet", None), ("noisy", 5.0)):
-            scores = [score(say(v, t, float(s), RATE, seed=f"{v}{t}{i}"), snr)
-                      for v in CHECK_VOICES for i, (t, s) in enumerate(zip(texts, r.uniform(0.85, 1.2, len(texts))))]
-            results[what, where] = (sum(x >= 0.5 for x in scores), len(scores))
+            results[what][where][0] += int(score(audio, snr) >= 0.5)
+            results[what][where][1] += 1
+    save_results(a, results)
     print(f"\nQuick check of {Path(a.model).name}, with {len(CHECK_VOICES)} voices it never heard (a score of 0.5 wakes it):")
-    for (what, where), (n, total) in results.items():
-        print(f"  {what}, {where}: woke up {n} of {total} times")
+    for what, places in results.items():
+        for where, (n, total) in places.items():
+            print(f"  {what}, {where}: woke up {n} of {total} times")
     print("Computer voices only: how well it hears you, in your room or car, only a real try can tell.")
 
 
