@@ -6,7 +6,7 @@ It runs LiveKit's own trainer. LiveKit makes its training voices with paid servi
 
 The free voices are less varied than LiveKit's paid ones, so a model may be a bit less accurate. Always try it with your own voice.
 
-## On your PC (Windows, NVIDIA graphics card)
+## On your PC (Windows, NVIDIA graphics card recommended)
 Needs about 15 GB of free space. The first run downloads several GB; after that a wake word takes about 30 minutes on an RTX 3060.
 
 ### The easy way
