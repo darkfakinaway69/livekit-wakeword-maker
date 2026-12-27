@@ -33,12 +33,12 @@ def main() -> None:
     for line in sys.stdin:
         try:
             ask = json.loads(line)
-            if ask["voice"] not in known:
-                model.prepare_conditionals(str(files[ask["voice"]]))
-                known[ask["voice"]] = model.conds
-            model.conds = known[ask["voice"]]
-            torch.manual_seed(ask["seed"])
-            with torch.inference_mode():
+            with torch.inference_mode():  # for the voice too: without it, every voice keeps over 100 MB on the graphics card
+                if ask["voice"] not in known:
+                    model.prepare_conditionals(str(files[ask["voice"]]))
+                    known[ask["voice"]] = model.conds
+                model.conds = known[ask["voice"]]
+                torch.manual_seed(ask["seed"])
                 audio = model.generate(ask["text"]).squeeze(0).numpy().astype(np.float32)
             answer(audio=base64.b64encode(audio.tobytes()).decode())
         except Exception as e:  # noqa: BLE001 - the maker decides what to do
