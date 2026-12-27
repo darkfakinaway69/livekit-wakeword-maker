@@ -22,7 +22,15 @@ A third each was quiet, with noise and with loud noise. It was tested with voice
 Always try your wake word with your own voice.
 
 ## On your PC (Windows, NVIDIA graphics card recommended)
-Needs about 15 GB of free space, and 10 GB more with Chatterbox. The first run downloads several GB; after that a wake word takes about 45 minutes on an RTX 3060, or 30 without Chatterbox. It needs about 12 GB of free memory (RAM), so close games and other big programs first.
+| What it needs | |
+|---|---|
+| **Free memory (RAM)** | **At least 14 GB free** when you start. A PC with 32 GB is best; with 16 GB there usually isn't enough free. |
+| Free disk space | About 15 GB, and 10 GB more with Chatterbox |
+| Graphics card | NVIDIA recommended; without one it takes many hours |
+
+Close games, emulators and other big programs first. If too little memory is free, it says so and waits up to 15 minutes, then stops. The voice clips it already made are kept.
+
+The first run downloads several GB. After that a wake word takes about 45 minutes on an RTX 3060, or 30 without Chatterbox.
 
 ### The easy way
 Download this project (**Code › Download ZIP**), unpack it, and double-click **Wake Word Maker.cmd**. Type your phrase, press **Listen first** to hear it, then **Make it**. The first time it asks before it downloads anything.

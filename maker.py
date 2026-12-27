@@ -20,6 +20,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from itertools import zip_longest
 from pathlib import Path
 
@@ -77,8 +78,23 @@ def free_memory() -> float:
 
 
 def helpers(free: float) -> int:
-    """How many programs prepare the training clips: LiveKit uses 6, each with about 3 GB. Fewer if there is less memory."""
-    return max(2, min(6, int((free - 8) // 3)))
+    """How many programs prepare the training clips. Each takes about 3 GB, next to 7 GB for the training itself, and 3 GB
+    stays free for the rest of the PC. LiveKit uses 6, but 2 were as fast (20.6 minutes against 20.0 on an RTX 3060)."""
+    return max(1, min(3, int((free - 10) // 3)))
+
+
+def wait_for_memory(need: float, minutes: float = 15) -> float:
+    """Waits until `need` GB is free: another program may have started since. Gives up with a clear message."""
+    until, said = time.time() + minutes * 60, False
+    while (free := free_memory()) < need:
+        if time.time() > until:
+            raise RuntimeError(f"only {free:.1f} GB of memory is free and it needs {need:.0f}. Close other programs (games, emulators, "
+                               "browsers) and try again. Clips that are done are kept, so the next try is faster.")
+        if not said:
+            print(f"Waiting: only {free:.1f} GB of memory is free and it needs {need:.0f}. Close other programs (games, emulators, browsers).", flush=True)
+            said = True
+        time.sleep(5)
+    return free
 
 
 def spellings(a: argparse.Namespace) -> list[str]:
@@ -538,9 +554,7 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
     train = loop.train
 
     def _train(det, data, cfg, **more):  # type: ignore[no-untyped-def]
-        free = free_memory()
-        if (n := helpers(free)) < 6:
-            print(f"Only {free:.0f} GB of memory is free, so it trains with less and may take longer. Close other programs to help.", flush=True)
+        n = helpers(wait_for_memory(12))
         return train(det, data, dataclasses.replace(cfg, n_adv=ALIKE_ROWS, workers=n), **more)
 
     replace(loop, "train", _train)
@@ -622,8 +636,7 @@ def make(a: argparse.Namespace) -> None:
     config = config_for(a)
     if (free := shutil.disk_usage(HERE).free / 1e9) < 5:
         raise RuntimeError(f"there is only {free:.1f} GB of free space on this disk. It needs at least 5 GB.")
-    if (free := free_memory()) < 12:
-        raise RuntimeError(f"only {free:.0f} GB of memory is free and it needs about 12. Close other programs (games, emulators, browsers) and try again.")
+    wait_for_memory(14)
     if os.name == "nt":
         import ctypes
 
