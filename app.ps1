@@ -35,6 +35,7 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
     <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">Words that sound like it. Put commas between them. For example: rabbit, robert</TextBlock>
     <Label Target="{Binding ElementName=Level}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">How easily should it wake up?</Label>
     <ComboBox x:Name="Level" Margin="0,8,0,0" Padding="10,8"/>
+    <TextBox x:Name="Custom" Margin="0,8,0,0" MaxLength="5" Visibility="Collapsed" AutomationProperties.Name="Your own value, from 0.1 to 0.9"/>
     <TextBlock x:Name="LevelHint" Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap"/>
     <TextBlock Margin="0,18,0,0" FontWeight="SemiBold">Voices to train with</TextBlock>
     <CheckBox x:Name="Piper" Margin="0,10,0,0" IsChecked="True">Piper: about 1,000 speakers</CheckBox>
@@ -94,12 +95,26 @@ function Find-Uv { [bool]((Get-Command uv -ErrorAction SilentlyContinue) -or (Te
 
 # How easily it wakes up: make.ps1's -Sensitivity, and how "hey jarvis" did with each (2026-12-26, new clips, two thirds with noise).
 $levels = @(
-    @{ value = 0.4; name = "Very easily"; hint = "For a noisy car, or if it often misses you. In our test it heard 99% of `"hey jarvis`", and 16% of very similar words woke it." },
-    @{ value = 0.5; name = "Easily"; hint = "LiveKit's own setting. In our test it heard 98% of `"hey jarvis`", and 13% of very similar words woke it." },
-    @{ value = 0.6; name = "Balanced (recommended)"; hint = "The best mix. In our test it heard 96% of `"hey jarvis`", and 9% of very similar words woke it." },
-    @{ value = 0.7; name = "Strictly"; hint = "If it keeps waking up by mistake. In our test it heard 93% of `"hey jarvis`", and 7% of very similar words woke it." })
+    @{ value = 0.4; name = "Very easily (0.4)"; hint = "For a noisy car, or if it often misses you. In our test it heard 99% of `"hey jarvis`", and 16% of very similar words woke it." },
+    @{ value = 0.5; name = "Easily (0.5)"; hint = "LiveKit's own setting. In our test it heard 98% of `"hey jarvis`", and 13% of very similar words woke it." },
+    @{ value = 0.6; name = "Balanced (0.6, recommended)"; hint = "The best mix. In our test it heard 96% of `"hey jarvis`", and 9% of very similar words woke it." },
+    @{ value = 0.7; name = "Strictly (0.7)"; hint = "If it keeps waking up by mistake. In our test it heard 93% of `"hey jarvis`", and 7% of very similar words woke it." },
+    @{ value = $null; name = "Custom"; hint = "Type a number from 0.1 to 0.9, for example 0.55. Lower wakes up more easily, higher is stricter." })
 foreach ($l in $levels) { $ui.Level.Items.Add($l.name) | Out-Null }
-$ui.Level.Add_SelectionChanged({ $ui.LevelHint.Text = $levels[$ui.Level.SelectedIndex].hint })
+$ui.Level.Add_SelectionChanged({
+    $new = $levels[$ui.Level.SelectedIndex]
+    $ui.LevelHint.Text = $new.hint
+    if ($new.value) { $script:last = $new.value } elseif (-not $ui.Custom.Text) { $ui.Custom.Text = Format-Level $script:last }   # starts from the choice before
+    $ui.Custom.Visibility = if ($new.value) { "Collapsed" } else { "Visible" }
+})
+function Format-Level($Value) { ([double]$Value).ToString([cultureinfo]::InvariantCulture) }
+# The chosen number; $null if what was typed isn't one from 0.1 to 0.9. "0,55" is fine too.
+function Get-Level {
+    $l = $levels[$ui.Level.SelectedIndex]
+    if ($l.value) { return $l.value }
+    $n = 0.0
+    if ([double]::TryParse($ui.Custom.Text.Trim().Replace(",", "."), "AllowDecimalPoint", [cultureinfo]::InvariantCulture, [ref]$n) -and $n -ge 0.1 -and $n -le 0.9) { $n }
+}
 $ui.Level.SelectedIndex = 2
 
 # Which voices are on. The choice is kept for the next time; without an NVIDIA card, Chatterbox starts off, because it would take hours.
@@ -148,9 +163,11 @@ function Show-Stats {
         $n = $r.results.($k[0])
         if ($n) { $text += "`n$([char]0x2022) $($k[1]): $($n.quiet[0])/$($n.quiet[1]), with noise $($n.noisy[0])/$($n.noisy[1])" }
     }
-    $level = $levels | Where-Object { $r.sensitivity -and [Math]::Abs($_.value - $r.sensitivity) -lt 0.01 }
-    if ($level) { $name = ($level.name -split " \(")[0].ToLower(); $text += "`n$([char]0x2022) Made to wake up: $name" }
-    elseif ($r.sensitivity) { $text += "`n$([char]0x2022) Sensitivity: $($r.sensitivity)" }
+    $level = $levels | Where-Object { $_.value -and $r.sensitivity -and [Math]::Abs($_.value - $r.sensitivity) -lt 0.0001 }
+    if ($r.sensitivity) {
+        $name = if ($level) { ($level.name -split " \(")[0].ToLower() } else { "custom" }
+        $text += "`n$([char]0x2022) Made to wake up: $name ($(Format-Level $r.sensitivity))"
+    }
     if ($r.voices) { $text += "`n$([char]0x2022) Voices: $((Get-Culture).TextInfo.ToTitleCase($r.voices))" }
     $ui.Stats.Text = $text
 }
@@ -185,6 +202,10 @@ function Start-Test {
 function Start-Work([string]$What, $Words, [string]$Model) {
     $phrase = $Words.phrase; $say = $Words.say; $ignore = $Words.ignore
     if ($phrase -notmatch '\p{L}') { Show-Result "Type your wake word first" "" $false; $ui.Phrase.Focus() | Out-Null; return }
+    if ($What -eq "make" -and -not (Get-Level)) {
+        Show-Result "Check your own value" "How easily it wakes up has to be a number from 0.1 to 0.9, for example 0.55." $false
+        $ui.Custom.Focus() | Out-Null; return
+    }
     $first = -not (Test-Path "$PSScriptRoot\.venv\Scripts\python.exe")
     if ($first) {
         $ok = [Windows.MessageBox]::Show($window, "The first time, this downloads the free tools it needs (several GB) into this folder, and installs uv, a small free program, if you don't have it.`n`nContinue?", "One-time setup", "OKCancel")
@@ -214,7 +235,7 @@ function Start-Work([string]$What, $Words, [string]$Model) {
     if ($say) { $line += " -Say $(& $q $say)" }
     if ($ignore) { $line += " -Ignore $(& $q $ignore)" }
     if ($What -ne "check") { $line += " -Voices $(& $q ((Get-Voices) -join ', '))" }
-    if ($What -eq "make") { $line += " -Sensitivity $($levels[$ui.Level.SelectedIndex].value.ToString([cultureinfo]::InvariantCulture))" }
+    if ($What -eq "make") { $line += " -Sensitivity $(Format-Level (Get-Level))" }
     if ($Model) { $line += " -NoUpdate -Model $(& $q "$PSScriptRoot\models\$Model.onnx")" }
     $line += "; exit `$LASTEXITCODE"
     $env:PYTHONUNBUFFERED = "1"
@@ -223,7 +244,7 @@ function Start-Work([string]$What, $Words, [string]$Model) {
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $script:job.Handle      # so its exit code can be read later
     $script:doing = $What; $script:started = Get-Date
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $false }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Custom", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $false }
     $ui.Result.Visibility = "Collapsed"; $ui.Working.Visibility = "Visible"
     $ui.Bar.Value = 0; $ui.Bar.IsIndeterminate = $true
     $ui.Step.Text = if ($first) { "Setting up (only the first time)..." } else { "Starting..." }
@@ -234,7 +255,7 @@ function Stop-Work {
     $timer.Stop()
     [Win.Power]::SetThreadExecutionState(2147483648) | Out-Null
     $script:job = $null
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $true }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Custom", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $true }
     Show-Voices
     $ui.Working.Visibility = "Collapsed"
 }

@@ -12,7 +12,7 @@ Needs about 15 GB of free space, and 10 GB more with Chatterbox. The first run d
 ### The easy way
 Download this project (**Code › Download ZIP**), unpack it, and double-click **Wake Word Maker.cmd**. Type your phrase, press **Listen first** to hear it, then **Make it**. The first time it asks before it downloads anything.
 
-Two boxes are optional, with commas between the words: **Other ways to say it** (one file that wakes up to all of them, for example "hey robot" and "robot") and **Don't wake up for** (words that sound like it). **How easily should it wake up?** is best left on Balanced; change it if the wake word misses you or wakes up by mistake, and make it again.
+Two boxes are optional, with commas between the words: **Other ways to say it** (one file that wakes up to all of them, for example "hey robot" and "robot") and **Don't wake up for** (words that sound like it). **How easily should it wake up?** is best left on Balanced (0.6); change it if the wake word misses you or wakes up by mistake, and make it again. **Custom** takes your own number, from 0.1 (very easily) to 0.9 (very strictly).
 
 **Voices to train with** turns each voice engine on or off. More kinds of voices take longer. Chatterbox needs an NVIDIA graphics card, or it takes hours.
 
