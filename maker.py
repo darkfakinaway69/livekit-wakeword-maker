@@ -586,6 +586,10 @@ def more_sensitive(path: Path, score: float) -> None:
         return
     old = numpy_helper.to_array(bias[0])
     bias[0].CopyFrom(numpy_helper.from_array((old + math.log((1 - score) / score)).astype(old.dtype), bias[0].name))
+    # BYD Destroyer Assistant reads this, so its own strictness setting can start from it instead of adding to it
+    for old_note in [p for p in model.metadata_props if p.key == "strictness"]:
+        model.metadata_props.remove(old_note)
+    model.metadata_props.add(key="strictness", value=f"{score:g}")
     onnx.checker.check_model(model)
     part = path.with_suffix(".part")
     onnx.save(model, str(part))
