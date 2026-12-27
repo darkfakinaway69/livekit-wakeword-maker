@@ -1,5 +1,6 @@
 """Says text with Chatterbox Turbo, for maker.py. It has its own folder of Python packages (.venv-chatterbox), because it
-needs other versions than LiveKit's trainer. One JSON line in: {"voice", "text", "seed"}. One out: {"audio"} or {"error"}."""
+needs other versions than LiveKit's trainer. It says {"started"}, then {"voices", "rate"}. After that, one JSON line in: {"voice", "text", "seed"},
+and one out: {"audio"} or {"error"}."""
 
 import base64
 import json
@@ -23,8 +24,13 @@ def main() -> None:
     from chatterbox.tts_turbo import ChatterboxTurboTTS
     from huggingface_hub import snapshot_download
 
+    answer(started=True)
     folder = Path(snapshot_download(VOICES, allow_patterns=["voice-donations/*_enhanced.wav"])) / "voice-donations"
     files = {f.stem.removesuffix("_enhanced"): f for f in sorted(folder.glob("*_enhanced.wav"))}
+    if torch.cuda.is_available():
+        # It needs about 4 GB. With a limit it stops with an error if it ever needs far more, where Windows would fill up the
+        # PC's own memory and make everything slow.
+        torch.cuda.set_per_process_memory_fraction(min(1.0, max(0.5, 6 * 2**30 / torch.cuda.get_device_properties(0).total_memory)))
     model = ChatterboxTurboTTS.from_pretrained(device="cuda" if torch.cuda.is_available() else "cpu")
     loud = model.norm_loudness
     model.norm_loudness = lambda wav, *more: loud(wav, *more).astype(np.float32)  # NumPy 2 makes it float64, which the model can't use

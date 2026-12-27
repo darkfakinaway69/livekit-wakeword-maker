@@ -16,6 +16,13 @@ if ($Model) { $Model = (Resolve-Path $Model).Path }
 Set-Location $PSScriptRoot
 $env:PYTHONUTF8 = "1"
 
+# Only one at a time: two would fill the graphics card and use the same files. Windows lets go of this file when it ends.
+if ($Command -ne "check" -or -not $NoUpdate) {
+    New-Item -ItemType Directory -Force data | Out-Null
+    try { $busy = [IO.File]::Open("$PSScriptRoot\data\busy.lock", "OpenOrCreate", "ReadWrite", "None") }
+    catch { Write-Host "error: A wake word is already being made on this PC. Wait until it is done."; exit 1 }
+}
+
 $uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
 if (-not $uv) { $uv = Get-Item "$env:LOCALAPPDATA\Microsoft\WinGet\Links\uv.exe" -ErrorAction SilentlyContinue }      # just installed
 if (-not $uv) {
@@ -39,6 +46,7 @@ if ($Version -or -not $NoUpdate) {
         Write-Host "Couldn't update (no internet?). Going on with what is installed." -ForegroundColor Yellow
     }
 }
+if (-not $Voices -and -not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { $Voices = "piper, kokoro" }      # Chatterbox would take hours
 $chatter = ".venv-chatterbox\Scripts\python.exe"
 if ($Command -ne "check" -and (-not $Voices -or $Voices -match "chatterbox") -and -not (Test-Path ".venv-chatterbox\ready.txt")) {
     Write-Host "Getting Chatterbox (only the first time)..."

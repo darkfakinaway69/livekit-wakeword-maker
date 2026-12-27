@@ -17,6 +17,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import shutil
 import sys
 import threading
 from itertools import zip_longest
@@ -61,6 +62,25 @@ def words(text: str) -> list[str]:
     return [t.strip() for t in (text or "").split(",") if t.strip()]
 
 
+def free_memory() -> float:
+    """GB that programs can still get from Windows (the PC's memory plus the page file); a lot if that can't be told."""
+    if os.name != "nt":
+        return 999.0
+    import ctypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (n, ctypes.c_ulonglong) for n in ("ram", "free_ram", "total", "free", "virtual", "free_virtual", "extended")]
+
+    now = Status(size=ctypes.sizeof(Status))
+    return now.free / 1e9 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(now)) else 999.0
+
+
+def helpers(free: float) -> int:
+    """How many programs prepare the training clips: LiveKit uses 6, each with about 3 GB. Fewer if there is less memory."""
+    return max(2, min(6, int((free - 8) // 3)))
+
+
 def spellings(a: argparse.Namespace) -> list[str]:
     """How the voices read the wake word: every way in --say, or else the phrase itself."""
     return list({s.lower(): s for s in words(a.say)}.values()) or [a.phrase]
@@ -96,6 +116,11 @@ class Piper:
         self._voices: dict[str, object] = {}
         self._load = threading.Lock()
         self._spell = threading.Lock()  # espeak, which turns text into sounds, does one text at a time
+
+    def forget(self) -> None:
+        """Gives back the memory. The next clip loads them again."""
+        with self._load:
+            self._voices.clear()
 
     @staticmethod
     def files(name: str) -> tuple[str, str]:
@@ -154,7 +179,8 @@ def download(name: str) -> str:
         path.parent.mkdir(exist_ok=True)
         print(f"Downloading {name}...", flush=True)
         part = path.with_name(name + ".part")
-        urllib.request.urlretrieve(KOKORO_URL + name, part)
+        with urllib.request.urlopen(KOKORO_URL + name, timeout=60) as web, open(part, "wb") as f:  # it never waits forever
+            shutil.copyfileobj(web, f)
         with open(part, "rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != KOKORO_FILES[name]:
                 part.unlink()
@@ -175,6 +201,10 @@ class KokoroVoices:
 
                 self._kokoro = Kokoro(*(download(name) for name in KOKORO_FILES))
             return self._kokoro
+
+    def forget(self) -> None:
+        with self._load:
+            self._kokoro = None
 
     def names(self) -> list[str]:
         """The English voices to train with."""
@@ -200,13 +230,22 @@ class KokoroVoices:
 
 
 class Chatterbox:
-    """Talks to chatterbox_voices.py, which runs in its own .venv-chatterbox (make.ps1 installs it)."""
+    """Talks to chatterbox_voices.py, which runs in its own .venv-chatterbox (make.ps1 installs it). If that stops, hangs or
+    fills the graphics card, it is started again, so one bad clip doesn't cost the whole run."""
+
+    PATIENCE = 180  # seconds for one clip; normally it takes half a second
+    START = 300  # seconds to start; normally half a minute
+    DOWNLOAD = 3 * 3600  # seconds to get its voices ready: the first time it downloads several GB
+    TRIES = 3
+    STARTS = 20  # in one run; more means something is really wrong
 
     def __init__(self) -> None:
         self._job = None
-        self._turn = threading.Lock()  # one clip at a time
+        self._turn = threading.RLock()  # one clip at a time
         self._voices: list[str] = []
         self._rate = 0
+        self._starts = 0
+        self._broken = ""  # why it was given up, so the clips that still wait don't all try again
 
     def _start(self) -> None:
         import subprocess
@@ -214,25 +253,72 @@ class Chatterbox:
         python = HERE / ".venv-chatterbox" / "Scripts" / "python.exe"
         if not python.exists():
             raise RuntimeError("Chatterbox isn't installed. make.ps1 installs it, or leave it out: -Voices \"piper, kokoro\"")
+        self._starts += 1
         print("Starting Chatterbox...", flush=True)
         (HERE / "data").mkdir(exist_ok=True)
-        with open(HERE / "data" / "chatterbox.log", "w", encoding="utf-8") as log:
+        with open(HERE / "data" / "chatterbox.log", "a" if self._voices else "w", encoding="utf-8") as log:
             self._job = subprocess.Popen([str(python), str(HERE / "chatterbox_voices.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=log, text=True, encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"})
-        ready = self._read()
+                                         stderr=log, text=True, encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1", "NUMBA_CACHE_DIR": str(HERE / "data" / "numba")})
+            # NUMBA_CACHE_DIR: a package keeps files next to itself, and where Windows doesn't allow that it tries forever
+        self._read(self.START)
+        ready = self._read(self.DOWNLOAD)
         self._voices, self._rate = ready["voices"], ready["rate"]
 
-    def _read(self) -> dict:
-        line = self._job.stdout.readline()
+    def _read(self, patience: float | None = None) -> dict:
+        watch = threading.Timer(patience, self._kill, [self._job]) if patience else None
+        if watch:
+            watch.daemon = True
+            watch.start()
+        try:
+            line = self._job.stdout.readline()
+        finally:
+            if watch:
+                watch.cancel()
         if not line:
-            self._job = None
-            raise RuntimeError("Chatterbox stopped. Details: data\\chatterbox.log")
-        return json.loads(line)
+            raise RuntimeError("it stopped (details: data\\chatterbox.log)")
+        got = json.loads(line)
+        if "error" in got:
+            raise RuntimeError(got["error"])
+        return got
+
+    @staticmethod
+    def _kill(job) -> None:  # type: ignore[no-untyped-def]
+        """The .venv's python.exe starts the real one, so both have to go."""
+        import subprocess
+
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(job.pid)], capture_output=True)
+
+    def _ask(self, **what) -> dict:  # type: ignore[no-untyped-def]
+        with self._turn:
+            for left in reversed(range(self.TRIES)):
+                if self._broken:
+                    raise RuntimeError(self._broken)
+                try:
+                    if self._job is None:
+                        self._start()
+                    self._job.stdin.write(json.dumps(what) + "\n")
+                    self._job.stdin.flush()
+                    return self._read(self.PATIENCE)
+                except (RuntimeError, OSError, ValueError) as e:
+                    if self._job is None:  # not installed
+                        raise
+                    self.stop(now=True)
+                    if not left or self._starts >= self.STARTS:
+                        full = "out of memory" in str(e).lower()
+                        self._broken = ("Chatterbox: " + ("the graphics card is full. Close games and other programs that use it, or turn Chatterbox off"
+                                           if full else str(e)) + ". Clips that are done are kept, so the next try is faster.")
+                        raise RuntimeError(self._broken) from None
+                    print(f"Chatterbox: {str(e)[:200]}. Starting it again...", flush=True)
+            raise AssertionError
 
     def names(self) -> list[str]:
         with self._turn:
-            if self._job is None:
-                self._start()
+            if not self._voices:
+                try:
+                    self._start()
+                except RuntimeError as e:
+                    self.stop(now=True)
+                    raise RuntimeError(f"Chatterbox didn't start: {e}") from None
             return self._voices
 
     def say(self, name: str, text: str, rate: int, seed: str = ""):  # type: ignore[no-untyped-def]
@@ -242,16 +328,10 @@ class Chatterbox:
         import numpy as np
         import soxr
 
-        self.names()
         number = int(hashlib.sha1(seed.encode()).hexdigest()[:8], 16) % 2**31
         clips = []
         for more in range(4):  # now and then it adds sounds or says nothing: then the clip is too long or too short
-            with self._turn:
-                self._job.stdin.write(json.dumps({"voice": name, "text": text, "seed": (number + more) % 2**31}) + "\n")
-                self._job.stdin.flush()
-                got = self._read()
-            if "error" in got:
-                raise RuntimeError(f"Chatterbox: {got['error']}")
+            got = self._ask(voice=name, text=text, seed=(number + more) % 2**31)
             clips.append(np.frombuffer(base64.b64decode(got["audio"]), np.float32))
             if 0.3 < len(clips[-1]) / self._rate < 0.9 + 0.1 * len(text):
                 break
@@ -259,13 +339,24 @@ class Chatterbox:
             clips.append(min((c for c in clips if len(c) > 0.3 * self._rate), key=len, default=clips[-1]))
         return soxr.resample(clips[-1], self._rate, rate)
 
-    def stop(self) -> None:
+    def stop(self, now: bool = False) -> None:
         """Gives back its memory on the graphics card, which the training needs."""
+        import subprocess
+
         with self._turn:
-            if self._job is not None:
-                self._job.stdin.close()
-                self._job.wait(timeout=60)
-                self._job = None
+            job, self._job = self._job, None
+            if job is None:
+                return
+            try:
+                job.stdin.close()  # then it ends by itself
+            except OSError:
+                pass
+            try:
+                job.wait(timeout=0.1 if now else 30)
+            except subprocess.TimeoutExpired:
+                self._kill(job)
+                job.wait(timeout=30)
+            job.stdout.close()
 
 
 PIPER = Piper()
@@ -381,7 +472,12 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
                 return sf.read(path, dtype="float32")[0] if load else np.zeros(0, np.float32)
 
             def make():  # type: ignore[no-untyped-def]
-                audio = say(req.voice, req.text, req.speed, self.sample_rate, seed=req.key())
+                for more in range(3):  # a clip without sound would teach it nothing
+                    audio = say(req.voice, req.text, req.speed, self.sample_rate, seed=req.key() + "+" * more)
+                    if len(audio) > 0.15 * self.sample_rate and np.isfinite(audio).all() and np.abs(audio).max() > 1e-3:
+                        break
+                else:
+                    raise RuntimeError(f"the voice {req.voice} can't say {req.text!r}")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 part = path.with_name(path.stem + ".part.flac")
                 sf.write(part, audio, self.sample_rate)
@@ -425,6 +521,7 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
         return stale(out, *more) or (None if same else "the practice changed")
 
     def _generate(config, out, *more, **counts):  # type: ignore[no-untyped-def]
+        (out / "practice.txt").unlink(missing_ok=True)  # so clips of a run that was stopped halfway never count as done
         clips(config, out, *more, **counts)
         (out / "practice.txt").write_text(recipe)
 
@@ -435,10 +532,18 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
     replace(pipeline, "phoneme_steered", lambda config: False)
     replace(pipeline, "phrase_problems", lambda config: [])
     replace(pipeline, "_check_tts_access", lambda config: None)
-    if not hasattr(loop.TrainConfig, "n_adv"):
-        replace(loop.TrainConfig, "n_adv", None)  # stops, and says so
+    for name in ("n_adv", "workers"):
+        if not hasattr(loop.TrainConfig, name):
+            replace(loop.TrainConfig, name, None)  # stops, and says so
     train = loop.train
-    replace(loop, "train", lambda det, data, cfg, **more: train(det, data, dataclasses.replace(cfg, n_adv=ALIKE_ROWS), **more))
+
+    def _train(det, data, cfg, **more):  # type: ignore[no-untyped-def]
+        free = free_memory()
+        if (n := helpers(free)) < 6:
+            print(f"Only {free:.0f} GB of memory is free, so it trains with less and may take longer. Close other programs to help.", flush=True)
+        return train(det, data, dataclasses.replace(cfg, n_adv=ALIKE_ROWS, workers=n), **more)
+
+    replace(loop, "train", _train)
     # all ways take turns ("Hey Robot", "Robot", "Hey Robot!", "Robot!"...), so the few samples of `listen` have each of them
     texts = [t for turn in zip_longest(*map(positive_texts, ways)) for t in turn if t]
     replace(pipeline, "_positive_texts", lambda config, steered: texts)
@@ -482,7 +587,9 @@ def more_sensitive(path: Path, score: float) -> None:
     old = numpy_helper.to_array(bias[0])
     bias[0].CopyFrom(numpy_helper.from_array((old + math.log((1 - score) / score)).astype(old.dtype), bias[0].name))
     onnx.checker.check_model(model)
-    onnx.save(model, str(path))
+    part = path.with_suffix(".part")
+    onnx.save(model, str(part))
+    os.replace(part, path)
 
 
 def make(a: argparse.Namespace) -> None:
@@ -509,9 +616,19 @@ def make(a: argparse.Namespace) -> None:
             print(f"  {stage}: {f'{done}/{total}' if total else '...'}", flush=True)
 
     config = config_for(a)
+    if (free := shutil.disk_usage(HERE).free / 1e9) < 5:
+        raise RuntimeError(f"there is only {free:.1f} GB of free space on this disk. It needs at least 5 GB.")
+    if (free := free_memory()) < 12:
+        raise RuntimeError(f"only {free:.0f} GB of memory is free and it needs about 12. Close other programs (games, emulators, browsers) and try again.")
+    if os.name == "nt":
+        import ctypes
+
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # the PC stays awake until this is done
     t = time.time()
     run_setup(config, progress=progress)
     CHATTERBOX.stop()
+    PIPER.forget()
+    KOKORO.forget()
     print(f"Voices ready ({(time.time() - t) / 60:.1f} min)", flush=True)
     t = time.time()
     model = run_train(config, progress=progress)
@@ -519,7 +636,10 @@ def make(a: argparse.Namespace) -> None:
     print(f"\nTrained in {(time.time() - t) / 60:.1f} min: {Path(model).resolve()}", flush=True)
     a.model = str(model)
     save_results(a)  # already now, so results of an older file with this name are never shown for the new one
-    check(a)
+    try:
+        check(a)
+    except Exception as e:  # noqa: BLE001 - the wake word is made and works without a test
+        print(f"\nIt's made, but the test didn't work: {type(e).__name__}: {e}", flush=True)
 
 
 # --- the quick check -------------------------------------------------------------------------------------------------
