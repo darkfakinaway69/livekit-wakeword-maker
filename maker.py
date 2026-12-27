@@ -29,7 +29,7 @@ STEP = 1280  # 80 ms
 # Found with "Hey Glados" (2026-12-25: fewer misses and far fewer mistakes than LiveKit's own settings)
 CLIPS = 2.0  # times LiveKit's number of voice clips
 IGNORE_SHARE = 0.25  # of the "must not wake it" practice goes to the phrases in --ignore, at least; LiveKit gives them only a few percent
-PRACTICE = f"2, {IGNORE_SHARE}"  # change the number when TextSampler or practice() changes, so old clips are not used again
+PRACTICE = f"2, {IGNORE_SHARE}"  # change the number when TextSampler, practice() or a voice engine changes, so old clips are not used again
 # Found with "Hey Jarvis" (2026-12-26: about as many heard as LiveKit's own Hey Jarvis, with 25% fewer mistakes)
 ALIKE_CLIPS = 2.0  # times that again for the clips of words that sound like it
 ALIKE_ROWS = 48  # of each training batch are such clips; LiveKit has 16 of 256
@@ -49,6 +49,10 @@ KOKORO_FILES = {  # name: SHA-256
     "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
 }
 KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
+# Chatterbox Turbo: a third kind, that copies a voice from a short recording (MIT). Its voices: 228 volunteers who gave theirs
+# for this (huggingface.co/kyutai/tts-voices, voice-donations, CC0). See chatterbox_voices.py
+CHATTERBOX_GROUP = "chatterbox/en"
+ENGINES = ["piper", "kokoro", "chatterbox"]  # --voices picks from these
 # never used for training, so the check at the end is fair
 CHECK_VOICES = ["en_US-joe-medium#0", "en_US-ljspeech-high#0", "kokoro:am_michael", "kokoro:bf_emma"]
 
@@ -192,14 +196,89 @@ class KokoroVoices:
         return soxr.resample(np.asarray(audio, np.float32), made, rate)
 
 
+# --- Chatterbox ------------------------------------------------------------------------------------------------------
+
+
+class Chatterbox:
+    """Talks to chatterbox_voices.py, which runs in its own .venv-chatterbox (make.ps1 installs it)."""
+
+    def __init__(self) -> None:
+        self._job = None
+        self._turn = threading.Lock()  # one clip at a time
+        self._voices: list[str] = []
+        self._rate = 0
+
+    def _start(self) -> None:
+        import subprocess
+
+        python = HERE / ".venv-chatterbox" / "Scripts" / "python.exe"
+        if not python.exists():
+            raise RuntimeError("Chatterbox isn't installed. make.ps1 installs it, or leave it out: -Voices \"piper, kokoro\"")
+        print("Starting Chatterbox...", flush=True)
+        (HERE / "data").mkdir(exist_ok=True)
+        with open(HERE / "data" / "chatterbox.log", "w", encoding="utf-8") as log:
+            self._job = subprocess.Popen([str(python), str(HERE / "chatterbox_voices.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=log, text=True, encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"})
+        ready = self._read()
+        self._voices, self._rate = ready["voices"], ready["rate"]
+
+    def _read(self) -> dict:
+        line = self._job.stdout.readline()
+        if not line:
+            self._job = None
+            raise RuntimeError("Chatterbox stopped. Details: data\\chatterbox.log")
+        return json.loads(line)
+
+    def names(self) -> list[str]:
+        with self._turn:
+            if self._job is None:
+                self._start()
+            return self._voices
+
+    def say(self, name: str, text: str, rate: int, seed: str = ""):  # type: ignore[no-untyped-def]
+        """float32 mono at `rate`. It picks its own speed; the trainer makes clips faster and slower anyway."""
+        import base64
+
+        import numpy as np
+        import soxr
+
+        self.names()
+        number = int(hashlib.sha1(seed.encode()).hexdigest()[:8], 16) % 2**31
+        clips = []
+        for more in range(4):  # now and then it adds sounds or says nothing: then the clip is too long or too short
+            with self._turn:
+                self._job.stdin.write(json.dumps({"voice": name, "text": text, "seed": (number + more) % 2**31}) + "\n")
+                self._job.stdin.flush()
+                got = self._read()
+            if "error" in got:
+                raise RuntimeError(f"Chatterbox: {got['error']}")
+            clips.append(np.frombuffer(base64.b64decode(got["audio"]), np.float32))
+            if 0.3 < len(clips[-1]) / self._rate < 0.9 + 0.1 * len(text):
+                break
+        else:
+            clips.append(min((c for c in clips if len(c) > 0.3 * self._rate), key=len, default=clips[-1]))
+        return soxr.resample(clips[-1], self._rate, rate)
+
+    def stop(self) -> None:
+        """Gives back its memory on the graphics card, which the training needs."""
+        with self._turn:
+            if self._job is not None:
+                self._job.stdin.close()
+                self._job.wait(timeout=60)
+                self._job = None
+
+
 PIPER = Piper()
 KOKORO = KokoroVoices()
+CHATTERBOX = Chatterbox()
 
 
 def say(voice: str, text: str, speed: float, rate: int, seed: str = ""):  # type: ignore[no-untyped-def]
-    """`voice`: "kokoro:<name>", or "<Piper file>#<speaker>"."""
+    """`voice`: "kokoro:<name>", "chatterbox:<name>", or "<Piper file>#<speaker>"."""
     if voice.startswith("kokoro:"):
         return KOKORO.say(voice.split(":")[1], text, speed, rate, seed, mix=voice not in CHECK_VOICES)
+    if voice.startswith("chatterbox:"):
+        return CHATTERBOX.say(voice.split(":")[1], text, rate, seed)
     name, speaker = voice.split("#")
     return PIPER.say(name, int(speaker), text, speed, rate, seed)
 
@@ -253,8 +332,16 @@ def replace(where, name: str, new) -> None:  # type: ignore[no-untyped-def]
     setattr(where, name, new)
 
 
-def use_free_voices(ways: list[str]) -> None:
-    """Swaps LiveKit's paid voices for Piper's and Kokoro's. `ways`: how the voices read the phrase."""
+def engines(text: str) -> list[str]:
+    """The voice engines in --voices."""
+    picked = [w.lower() for w in words(text)]
+    if wrong := [w for w in picked if w not in ENGINES]:
+        raise RuntimeError(f"there are no voices called {', '.join(wrong)}. There are: {', '.join(ENGINES)}")
+    return [e for e in ENGINES if e in picked] or ENGINES
+
+
+def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
+    """Swaps LiveKit's paid voices for free ones. `ways`: how the voices read the phrase. `use`: which engines."""
     from importlib import import_module
 
     import numpy as np
@@ -271,14 +358,19 @@ def use_free_voices(ways: list[str]) -> None:
         voices = [
             Voice(model=group, id=f"{name}#{i}", name=f"{name}-{i}", gender="unknown",
                   accent="UK" if name.startswith("en_GB") else "US", accent_detail="")
-            for group, names in GROUPS.items() if not models or group in models
+            for group, names in GROUPS.items() if "piper" in use and (not models or group in models)
             for name in names for i in range(Piper.speakers(name))
         ]
-        if not models or KOKORO_GROUP in models:
+        if "kokoro" in use and (not models or KOKORO_GROUP in models):
             voices += [
                 Voice(model=KOKORO_GROUP, id=f"kokoro:{v}", name=v, gender="female" if v[1] == "f" else "male",
                       accent="UK" if v[0] == "b" else "US", accent_detail="")
                 for v in KOKORO.names()
+            ]
+        if "chatterbox" in use and (not models or CHATTERBOX_GROUP in models):
+            voices += [
+                Voice(model=CHATTERBOX_GROUP, id=f"chatterbox:{v}", name=v, gender="unknown", accent="many", accent_detail="")
+                for v in CHATTERBOX.names()
             ]
         return voices
 
@@ -324,17 +416,17 @@ def use_free_voices(ways: list[str]) -> None:
                 self.adv_weights = [each * c if p in mine else w for c, w, (p, _) in zip(close, self.adv_weights, self.adv)]
 
     replace(generate, "TextSampler", TextSampler)
-    # LiveKit uses the clips of the last time again if the words are the same, also when they were shared out in another way
-    stale, clips = pipeline._stale, pipeline._generate
+    # LiveKit uses the clips of the last time again if the words are the same, also when they were shared out in another way or have other voices
+    stale, clips, recipe = pipeline._stale, pipeline._generate, f"{PRACTICE}, {'+'.join(use)}"
 
     def _stale(out, *more):  # type: ignore[no-untyped-def]
         made = out / "practice.txt"
-        same = made.exists() and made.read_text() == PRACTICE
+        same = made.exists() and made.read_text() == recipe
         return stale(out, *more) or (None if same else "the practice changed")
 
     def _generate(config, out, *more, **counts):  # type: ignore[no-untyped-def]
         clips(config, out, *more, **counts)
-        (out / "practice.txt").write_text(PRACTICE)
+        (out / "practice.txt").write_text(recipe)
 
     replace(pipeline, "_stale", _stale)
     replace(pipeline, "_generate", _generate)
@@ -419,6 +511,7 @@ def make(a: argparse.Namespace) -> None:
     config = config_for(a)
     t = time.time()
     run_setup(config, progress=progress)
+    CHATTERBOX.stop()
     print(f"Voices ready ({(time.time() - t) / 60:.1f} min)", flush=True)
     t = time.time()
     model = run_train(config, progress=progress)
@@ -439,11 +532,12 @@ def save_results(a: argparse.Namespace, results: dict[str, dict[str, list[int]]]
     path = Path(a.model).with_suffix(".json")
     data = {"phrase": a.phrase, "say": a.say, "ignore": a.ignore}
     if a.command == "make":
-        data["sensitivity"] = a.sensitivity
+        data |= {"sensitivity": a.sensitivity, "voices": ", ".join(engines(a.voices))}
     else:  # a check doesn't know how the model was made, but an earlier make wrote it down
         try:
-            data["sensitivity"] = json.loads(path.read_text(encoding="utf-8"))["sensitivity"]
-        except (OSError, ValueError, KeyError, TypeError):
+            old = json.loads(path.read_text(encoding="utf-8"))
+            data |= {k: old[k] for k in ("sensitivity", "voices") if k in old}
+        except (OSError, ValueError, TypeError):
             pass
     if results:
         data |= {"tested": datetime.now().strftime("%Y-%m-%d %H:%M"), "results": results}
@@ -502,6 +596,7 @@ def main() -> None:
     p.add_argument("phrase", help='the wake word, e.g. "hey robot"')
     p.add_argument("--say", default="", help='how the voices should read it, if they say it wrong or there are several ways; commas between')
     p.add_argument("--ignore", default="", help='phrases that must not wake it, commas between, e.g. "hey rabbit, robert"')
+    p.add_argument("--voices", default="", help=f"which voices to train with, commas between; all if left out: {', '.join(ENGINES)}")
     p.add_argument("--clips", type=float, default=CLIPS, help="more (3) or fewer (1) voice clips")
     p.add_argument("--sensitivity", type=float, default=SENSITIVITY, help="0.5 = LiveKit's own; lower wakes up more easily")
     p.add_argument("--steps", type=int, default=5000, help="training steps")
@@ -515,11 +610,13 @@ def main() -> None:
         p.error("--sensitivity goes from 0.1 (very sensitive) to 0.9")
     if a.command == "check" and not a.model:
         p.error("check needs --model")
-    use_free_voices(spellings(a))
     try:
+        use_free_voices(spellings(a), engines(a.voices))
         {"listen": listen, "make": make, "check": check}[a.command](a)
     except RuntimeError as e:  # LiveKit's own messages say what to fix
         sys.exit(f"\nStopped: {e}")
+    finally:
+        CHATTERBOX.stop()
 
 
 if __name__ == "__main__":

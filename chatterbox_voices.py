@@ -1,0 +1,49 @@
+"""Says text with Chatterbox Turbo, for maker.py. It has its own folder of Python packages (.venv-chatterbox), because it
+needs other versions than LiveKit's trainer. One JSON line in: {"voice", "text", "seed"}. One out: {"audio"} or {"error"}."""
+
+import base64
+import json
+import os
+import sys
+from pathlib import Path
+
+VOICES = "kyutai/tts-voices"  # voice-donations: volunteers who gave their voice for speech software (CC0)
+answers = os.fdopen(os.dup(1), "w", encoding="utf-8")  # only the answers go there; what the packages print goes to the log
+os.dup2(2, 1)
+
+
+def answer(**what) -> None:  # type: ignore[no-untyped-def]
+    answers.write(json.dumps(what) + "\n")
+    answers.flush()
+
+
+def main() -> None:
+    import numpy as np
+    import torch
+    from chatterbox.tts_turbo import ChatterboxTurboTTS
+    from huggingface_hub import snapshot_download
+
+    folder = Path(snapshot_download(VOICES, allow_patterns=["voice-donations/*_enhanced.wav"])) / "voice-donations"
+    files = {f.stem.removesuffix("_enhanced"): f for f in sorted(folder.glob("*_enhanced.wav"))}
+    model = ChatterboxTurboTTS.from_pretrained(device="cuda" if torch.cuda.is_available() else "cpu")
+    loud = model.norm_loudness
+    model.norm_loudness = lambda wav, *more: loud(wav, *more).astype(np.float32)  # NumPy 2 makes it float64, which the model can't use
+    known: dict[str, object] = {}
+    answer(voices=list(files), rate=model.sr)
+    for line in sys.stdin:
+        try:
+            ask = json.loads(line)
+            if ask["voice"] not in known:
+                model.prepare_conditionals(str(files[ask["voice"]]))
+                known[ask["voice"]] = model.conds
+            model.conds = known[ask["voice"]]
+            torch.manual_seed(ask["seed"])
+            with torch.inference_mode():
+                audio = model.generate(ask["text"]).squeeze(0).numpy().astype(np.float32)
+            answer(audio=base64.b64encode(audio.tobytes()).decode())
+        except Exception as e:  # noqa: BLE001 - the maker decides what to do
+            answer(error=f"{type(e).__name__}: {e}")
+
+
+if __name__ == "__main__":
+    main()

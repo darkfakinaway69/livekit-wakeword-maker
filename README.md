@@ -2,17 +2,19 @@
 
 Type a phrase, get a [LiveKit WakeWord 2](https://github.com/livekit/livekit-wakeword) model (`.onnx`).
 
-It runs LiveKit's own trainer. LiveKit makes its training voices with paid services; this makes them on your computer with two free voice engines instead, so there is no account, no key and nothing to pay: [Piper](https://github.com/OHF-Voice/piper1-gpl) (many different speakers) and [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (fewer, but very natural). English phrases only.
+It runs LiveKit's own trainer. LiveKit makes its training voices with paid services; this makes them on your computer with free voice engines instead, so there is no account, no key and nothing to pay: [Piper](https://github.com/OHF-Voice/piper1-gpl) (many different speakers), [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (fewer, but very natural) and [Chatterbox Turbo](https://huggingface.co/ResembleAI/chatterbox-turbo) with the voices of [228 volunteers](https://huggingface.co/kyutai/tts-voices) (many accents). English phrases only.
 
 The free voices are less varied than LiveKit's paid ones, so a model may be a bit less accurate. Always try it with your own voice.
 
 ## On your PC (Windows, NVIDIA graphics card recommended)
-Needs about 15 GB of free space. The first run downloads several GB; after that a wake word takes about 30 minutes on an RTX 3060.
+Needs about 15 GB of free space, and 10 GB more with Chatterbox. The first run downloads several GB; after that a wake word takes about 30 minutes on an RTX 3060.
 
 ### The easy way
 Download this project (**Code › Download ZIP**), unpack it, and double-click **Wake Word Maker.cmd**. Type your phrase, press **Listen first** to hear it, then **Make it**. The first time it asks before it downloads anything.
 
 Two boxes are optional, with commas between the words: **Other ways to say it** (one file that wakes up to all of them, for example "hey robot" and "robot") and **Don't wake up for** (words that sound like it). **How easily should it wake up?** is best left on Balanced; change it if the wake word misses you or wakes up by mistake, and make it again.
+
+**Voices to train with** turns each voice engine on or off. More kinds of voices take longer. Chatterbox needs an NVIDIA graphics card, or it takes hours.
 
 At the bottom, **How well do your wake words work?** shows how each file in `models` did in its test, and **Test it** tests one again.
 
@@ -34,7 +36,7 @@ At the bottom, **How well do your wake words work?** shows how each file in `mod
 
 Something keeps waking it? Make it again with `-Ignore "rabbit, robert"`: at least a quarter of the "don't wake up" practice then goes to those words, also as "hey rabbit" and so on, and most of it to the ones that sound closest to the wake word.
 
-It misses you too often, or wakes up too easily? `-Sensitivity` is 0.6; 0.5 (LiveKit's own) or 0.4 wakes up more easily, 0.7 less. More voice clips: `-Clips 3`.
+It misses you too often, or wakes up too easily? `-Sensitivity` is 0.6; 0.5 (LiveKit's own) or 0.4 wakes up more easily, 0.7 less. More voice clips: `-Clips 3`. Only some of the voices: `-Voices "piper, kokoro"`.
 
 ## Use it in BYD Destroyer Assistant
 Version 1.1.12.dev-1 or newer: copy the `.onnx` to the car, then **Settings › Wake word › Wake word model › Import file**.
@@ -48,4 +50,4 @@ powershell -ExecutionPolicy Bypass -File make.ps1 make "hey robot" -Version 2.2.
 ```
 
 ## License
-This repo's code: Apache 2.0. Downloaded when it runs: LiveKit WakeWord and its dataset tool (Apache 2.0), Piper (GPL 3.0) with voices trained on LibriTTS, LibriTTS-R, VCTK and ARU (CC BY 4.0), and Kokoro (Apache 2.0) through kokoro-onnx (MIT). LiveKit's tool also downloads noise, room and speech recordings that have their own licenses; check those before you sell anything made with this.
+This repo's code: Apache 2.0. Downloaded when it runs: LiveKit WakeWord and its dataset tool (Apache 2.0), Piper (GPL 3.0) with voices trained on LibriTTS, LibriTTS-R, VCTK and ARU (CC BY 4.0), Kokoro (Apache 2.0) through kokoro-onnx (MIT), and Chatterbox Turbo (MIT) with donated voices from Kyutai's collection (CC0). LiveKit's tool also downloads noise, room and speech recordings that have their own licenses; check those before you sell anything made with this.

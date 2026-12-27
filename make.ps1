@@ -2,12 +2,13 @@
 #   .\make.ps1 listen "hey robot"      voice samples to check first
 #   .\make.ps1 make   "hey robot"      the wake word -> models\hey_robot.onnx
 #   .\make.ps1 check  "hey robot" -Model models\hey_robot.onnx    only the check
+# -Voices "piper, kokoro" trains with only those voices. All: piper, kokoro, chatterbox (chatterbox has its own .venv-chatterbox).
 # Every run first updates to LiveKit's newest trainer. -NoUpdate skips that; -Version 2.2.0 uses that version.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory, Position = 0)][ValidateSet("listen", "make", "check")][string]$Command,
     [Parameter(Mandatory, Position = 1)][string]$Phrase,
-    [string]$Say = "", [string]$Ignore = "", [double]$Clips = 2, [double]$Sensitivity = 0.6, [int]$Steps = 5000, [string]$Model = "",
+    [string]$Say = "", [string]$Ignore = "", [string]$Voices = "", [double]$Clips = 2, [double]$Sensitivity = 0.6, [int]$Steps = 5000, [string]$Model = "",
     [switch]$NoUpdate, [string]$Version = ""
 )
 $ErrorActionPreference = "Stop"
@@ -38,6 +39,15 @@ if ($Version -or -not $NoUpdate) {
         Write-Host "Couldn't update (no internet?). Going on with what is installed." -ForegroundColor Yellow
     }
 }
-$more = @("--say=$Say", "--ignore=$Ignore", "--clips=$($Clips.ToString([cultureinfo]::InvariantCulture))", "--sensitivity=$($Sensitivity.ToString([cultureinfo]::InvariantCulture))", "--steps=$Steps", "--model=$Model")
+$chatter = ".venv-chatterbox\Scripts\python.exe"
+if ($Command -ne "check" -and (-not $Voices -or $Voices -match "chatterbox") -and -not (Test-Path ".venv-chatterbox\ready.txt")) {
+    Write-Host "Getting Chatterbox (only the first time)..."
+    & $uv venv --quiet --clear --python 3.13 .venv-chatterbox
+    # setuptools: its watermark needs pkg_resources, which newer ones don't have
+    if (-not $LASTEXITCODE) { & $uv pip install --quiet --python $chatter --torch-backend=auto chatterbox-tts==0.1.7 "setuptools<81" }
+    if ($LASTEXITCODE) { Write-Host "error: Chatterbox could not be installed. Check your internet connection, or leave it out."; exit 1 }
+    Set-Content ".venv-chatterbox\ready.txt" "0.1.7" -Encoding ascii
+}
+$more = @("--say=$Say", "--voices=$Voices", "--ignore=$Ignore", "--clips=$($Clips.ToString([cultureinfo]::InvariantCulture))", "--sensitivity=$($Sensitivity.ToString([cultureinfo]::InvariantCulture))", "--steps=$Steps", "--model=$Model")
 & $python maker.py $Command $Phrase @more
 exit $LASTEXITCODE

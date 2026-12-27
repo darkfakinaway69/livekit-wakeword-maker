@@ -20,6 +20,7 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
           <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style TargetType="CheckBox"><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Cursor" Value="Hand"/></Style>
     <Style TargetType="TextBox"><Setter Property="Padding" Value="10,8"/><Setter Property="BorderBrush" Value="#8A93A3"/><Setter Property="Background" Value="White"/></Style>
   </Window.Resources>
   <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="28,24,28,28">
@@ -35,6 +36,11 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
     <Label Target="{Binding ElementName=Level}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">How easily should it wake up?</Label>
     <ComboBox x:Name="Level" Margin="0,8,0,0" Padding="10,8"/>
     <TextBlock x:Name="LevelHint" Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap"/>
+    <TextBlock Margin="0,18,0,0" FontWeight="SemiBold">Voices to train with</TextBlock>
+    <CheckBox x:Name="Piper" Margin="0,10,0,0" IsChecked="True">Piper: about 1,000 speakers</CheckBox>
+    <CheckBox x:Name="Kokoro" Margin="0,8,0,0" IsChecked="True">Kokoro: 26 very natural voices</CheckBox>
+    <CheckBox x:Name="Chatterbox" Margin="0,8,0,0" IsChecked="True">Chatterbox: 228 volunteers, many accents</CheckBox>
+    <TextBlock x:Name="VoicesHint" Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap"/>
     <Grid Margin="0,20,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <Button x:Name="Listen">Listen first</Button>
       <Button x:Name="Make" Grid.Column="2" Background="#1F5FD0" Foreground="White" FontWeight="SemiBold">Make it</Button>
@@ -96,6 +102,24 @@ foreach ($l in $levels) { $ui.Level.Items.Add($l.name) | Out-Null }
 $ui.Level.Add_SelectionChanged({ $ui.LevelHint.Text = $levels[$ui.Level.SelectedIndex].hint })
 $ui.Level.SelectedIndex = 2
 
+# Which voices are on. The choice is kept for the next time; without an NVIDIA card, Chatterbox starts off, because it would take hours.
+$engines = "Piper", "Kokoro", "Chatterbox"
+$choice = Join-Path $PSScriptRoot "data\voices.txt"
+function Get-Voices { @($engines | Where-Object { $ui[$_].IsChecked }) }
+function Show-Voices {
+    $on = @(Get-Voices)
+    $ui.VoicesHint.Text = if (-not $on) { "Turn on at least one." }
+        elseif ($ui.Chatterbox.IsChecked) { "More kinds of voices take longer, but it learns more ways to say your wake word." }
+        else { "Turn on Chatterbox too for more kinds of voices. It takes longer." }
+    foreach ($b in "Listen", "Make") { $ui[$b].IsEnabled = [bool]$on -and -not $script:job }
+}
+$on = if (Test-Path $choice) { @((Get-Content $choice) -split ", ") } elseif (Get-Command nvidia-smi -ErrorAction SilentlyContinue) { $engines } else { "Piper", "Kokoro" }
+foreach ($e in $engines) { $ui[$e].IsChecked = $on -contains $e; $ui[$e].Add_Click({
+    Show-Voices
+    New-Item -ItemType Directory -Force (Split-Path $choice) | Out-Null
+    Set-Content $choice ((Get-Voices) -join ", ") -Encoding ascii }) }
+Show-Voices
+
 # Words with commas between them: only letters, digits, ' and -, without empty parts.
 function Get-Words([string]$Text) {
     @($Text -split "," | ForEach-Object { ($_ -replace '[^\p{L}\p{Nd}'' -]', ' ' -replace '\s+', ' ').Trim(" -") } | Where-Object { $_ -match '\p{L}' })
@@ -127,6 +151,7 @@ function Show-Stats {
     $level = $levels | Where-Object { $r.sensitivity -and [Math]::Abs($_.value - $r.sensitivity) -lt 0.01 }
     if ($level) { $name = ($level.name -split " \(")[0].ToLower(); $text += "`n$([char]0x2022) Made to wake up: $name" }
     elseif ($r.sensitivity) { $text += "`n$([char]0x2022) Sensitivity: $($r.sensitivity)" }
+    if ($r.voices) { $text += "`n$([char]0x2022) Voices: $((Get-Culture).TextInfo.ToTitleCase($r.voices))" }
     $ui.Stats.Text = $text
 }
 # Fills the list with the files in models, and picks $Name (or keeps what was picked).
@@ -165,6 +190,10 @@ function Start-Work([string]$What, $Words, [string]$Model) {
         $ok = [Windows.MessageBox]::Show($window, "The first time, this downloads the free tools it needs (several GB) into this folder, and installs uv, a small free program, if you don't have it.`n`nContinue?", "One-time setup", "OKCancel")
         if ($ok -ne "OK") { return }
     }
+    if ($What -ne "check" -and $ui.Chatterbox.IsChecked -and -not (Test-Path "$PSScriptRoot\.venv-chatterbox\ready.txt")) {
+        $ok = [Windows.MessageBox]::Show($window, "Chatterbox needs a one-time download of about 10 GB. It goes into this folder and your user folder.`n`nContinue? To do without it, press Cancel and turn it off.", "Chatterbox voices", "OKCancel")
+        if ($ok -ne "OK") { return }
+    }
     if ($What -eq "make") {
         if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) {
             $ok = [Windows.MessageBox]::Show($window, "This PC has no NVIDIA graphics card, so it would take many hours.`n`nMake it here anyway?", "This will be slow", "YesNo")
@@ -184,6 +213,7 @@ function Start-Work([string]$What, $Words, [string]$Model) {
     $line += "& $(& $q "$PSScriptRoot\make.ps1") $What $(& $q $phrase)"
     if ($say) { $line += " -Say $(& $q $say)" }
     if ($ignore) { $line += " -Ignore $(& $q $ignore)" }
+    if ($What -ne "check") { $line += " -Voices $(& $q ((Get-Voices) -join ', '))" }
     if ($What -eq "make") { $line += " -Sensitivity $($levels[$ui.Level.SelectedIndex].value.ToString([cultureinfo]::InvariantCulture))" }
     if ($Model) { $line += " -NoUpdate -Model $(& $q "$PSScriptRoot\models\$Model.onnx")" }
     $line += "; exit `$LASTEXITCODE"
@@ -193,7 +223,7 @@ function Start-Work([string]$What, $Words, [string]$Model) {
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $script:job.Handle      # so its exit code can be read later
     $script:doing = $What; $script:started = Get-Date
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Say", "Files", "Test") { $ui[$b].IsEnabled = $false }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $false }
     $ui.Result.Visibility = "Collapsed"; $ui.Working.Visibility = "Visible"
     $ui.Bar.Value = 0; $ui.Bar.IsIndeterminate = $true
     $ui.Step.Text = if ($first) { "Setting up (only the first time)..." } else { "Starting..." }
@@ -204,7 +234,8 @@ function Stop-Work {
     $timer.Stop()
     [Win.Power]::SetThreadExecutionState(2147483648) | Out-Null
     $script:job = $null
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Say", "Files", "Test") { $ui[$b].IsEnabled = $true }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $true }
+    Show-Voices
     $ui.Working.Visibility = "Collapsed"
 }
 # The steps of make.ps1's output, and where each one starts and ends on the bar.
