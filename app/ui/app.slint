@@ -1,0 +1,268 @@
+// The window: two pages, and one bar at the bottom with the progress and the buttons.
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ProgressIndicator, ScrollView, StandardListView } from "std-widgets.slint";
+
+export { Palette }
+export struct Word { text: string, on: bool }
+export struct Score { what: string, quiet: string, noisy: string }
+
+global Look {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> page: dark ? #202020 : #f3f3f3;
+    out property <color> card: dark ? #2b2b2b : #fbfbfb;
+    out property <color> line: dark ? #3a3a3a : #e5e5e5;
+    out property <color> soft: dark ? #b5b5b5 : #5f5f5f;
+    out property <color> accent: Palette.accent-background;
+}
+component Title inherits Text { font-weight: 600; font-size: 14px; }
+component Hint inherits Text { color: Look.soft; font-size: 12px; wrap: word-wrap; }
+component Card inherits Rectangle { background: Look.card; border-color: Look.line; border-width: 1px; border-radius: 8px; }
+component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    out property <bool> focused: scope.has-focus;
+    callback clicked;
+    border-radius: 4px;
+    border-width: scope.has-focus ? 2px : 0px;
+    border-color: Palette.foreground;
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false; focus-on-tab-navigation: true;
+        key-pressed(e) => { if e.text == " " || e.text == Key.Return { root.clicked(); return accept; } reject }
+        TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    }
+}
+component Tab inherits Pressable {
+    in property <string> text;
+    in property <bool> chosen;
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: chosen;
+    accessible-action-default => { root.clicked(); }
+    height: 38px;
+    width: wide.preferred-width + 12px;
+    wide := Text { visible: false; text: root.text; font-size: 15px; font-weight: 600; }
+    Text { text: root.text; font-size: 15px; font-weight: root.chosen ? 600 : 400; y: 7px; }
+    Rectangle { visible: root.chosen; background: Look.accent; height: 3px; border-radius: 1.5px; y: 32px; x: 6px; width: parent.width - 12px; }
+}
+component Link inherits Pressable {
+    in property <string> text;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+    height: 22px;
+    width: t.preferred-width + 12px;
+    t := Text { text: root.text; font-size: 12px; color: Look.accent; opacity: root.enabled ? 1 : 0.4; }
+}
+
+export component AppWindow inherits Window {
+    title: "Wake Word Maker";
+    icon: @image-url("icon.png");
+    background: Look.page;
+    default-font-size: 14px;
+    preferred-width: 840px;
+    preferred-height: 560px;
+    min-width: 760px;
+    min-height: 440px;
+
+    in-out property <int> page;
+    in-out property <string> phrase <=> phrase-box.text;
+    in-out property <string> say;
+    in-out property <string> more <=> more-box.text;
+    in-out property <string> ignore <=> ignore-box.text;
+    in-out property <int> level: 2;
+    in-out property <string> custom;
+    in-out property <bool> piper;
+    in-out property <bool> kokoro;
+    in-out property <bool> chatterbox;
+    in property <int> samples;           // how many voices Listen made
+    in property <bool> listened;         // what Listen made is for the phrase that's in the box
+    in property <[Word]> words;
+
+    in-out property <bool> working;
+    in property <string> step;
+    in property <float> progress;        // below 0: not known yet
+    in property <string> result-title;
+    in property <string> result-text;
+
+    in property <[StandardListViewItem]> files;
+    in-out property <int> file: -1;
+    in property <string> file-name;
+    in property <[Score]> scores;
+    in property <string> stats;
+    in property <bool> tested;
+
+    callback phrase-edited;
+    callback voices-changed;
+    callback level-changed;
+    callback tick-all(bool);
+    callback play(int);
+    callback listen;
+    callback make;
+    callback stop;
+    callback file-changed;
+    callback show-file;
+    callback test;
+    public function focus-phrase() { root.page = 0; phrase-box.focus(); }
+    public function focus-custom() { root.page = 0; custom-box.focus(); }
+
+    property <bool> any-voice: piper || kokoro || chatterbox;
+    forward-focus: phrase-box;
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding-left: 18px; padding-top: 8px; padding-bottom: 10px; spacing: 14px; alignment: start;
+            Tab { text: "Make"; chosen: root.page == 0; clicked => { root.page = 0; } }
+            Tab { text: "My wake words"; chosen: root.page == 1; clicked => { root.page = 1; } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            Rectangle {
+                visible: root.page == 0;
+                x: 20px; y: 0; width: parent.width - 40px; height: parent.height - 14px;
+                Card {
+                    x: 0; width: (parent.width - 12px) / 2;
+                    left := ScrollView {
+                        x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, form.preferred-height);
+                        form := VerticalLayout {
+                            width: left.visible-width;
+                            padding: 20px; padding-top: 16px; padding-bottom: 14px; spacing: 6px; alignment: start;
+                            Title { text: "Your wake word"; }
+                            phrase-box := LineEdit { font-size: 18px; placeholder-text: "hey robot"; enabled: !root.working; accessible-label: "Your wake word"; edited => { root.phrase-edited(); } accepted => { if root.any-voice { root.listen(); } } }
+                            if !root.listened: Hint { text: "English. Two or three words work best."; }
+                            if root.listened: HorizontalLayout {
+                                spacing: 6px; padding-top: 4px; alignment: start;
+                                for i in root.samples: Button { text: "\u{25B6} \{i + 1}"; accessible-label: "Play voice \{i + 1}"; min-width: 46px; clicked => { root.play(i); } }
+                            }
+                            if root.listened: LineEdit { text <=> root.say; enabled: !root.working; placeholder-text: "Sounds wrong? Spell it the way it sounds"; accessible-label: "Sounds wrong? Spell it the way it sounds"; }
+                            Rectangle { height: 2px; }
+                            Title { text: "Other ways to say it (optional)"; }
+                            more-box := LineEdit { placeholder-text: "robot, okay robot"; enabled: !root.working; accessible-label: "Other ways to say it"; }
+                            Rectangle { height: 2px; }
+                            Title { text: "How easily it wakes up"; }
+                            HorizontalLayout {
+                                spacing: root.level == 4 ? 8px : 0px;
+                                ComboBox {
+                                    horizontal-stretch: 1; enabled: !root.working; accessible-label: "How easily it wakes up";
+                                    model: ["Very easily (0.4)", "Easily (0.5)", "Balanced (0.6, recommended)", "Strictly (0.7)", "Custom"];
+                                    current-index <=> root.level;
+                                    selected => { root.level-changed(); }
+                                }
+                                custom-frame := Rectangle {
+                                    visible: root.level == 4; width: root.level == 4 ? 80px : 0px;
+                                    custom-box := LineEdit { width: 80px; text <=> root.custom; enabled: !root.working; accessible-label: "Your own value, from 0.1 to 0.9"; }
+                                }
+                            }
+                            // How "hey jarvis" did with each (2026-12-26, new clips, two thirds with noise).
+                            Hint { text: ["For a noisy car. Heard 99%; 16% of similar words woke it.", "LiveKit's own. Heard 98%; 13% of similar words woke it.", "Best mix. Heard 96%; 9% of similar words woke it.", "For fewer mistakes. Heard 93%; 7% of similar words woke it.", "From 0.1 (very easily) to 0.9 (very strictly)."][root.level]; }
+                            Rectangle { height: 2px; }
+                            Title { text: "Voices"; }
+                            HorizontalLayout {
+                                spacing: 20px; alignment: start;
+                                CheckBox { text: "Piper"; checked <=> root.piper; enabled: !root.working; toggled => { root.voices-changed(); } }
+                                CheckBox { text: "Kokoro"; checked <=> root.kokoro; enabled: !root.working; toggled => { root.voices-changed(); } }
+                                CheckBox { text: "Chatterbox"; checked <=> root.chatterbox; enabled: !root.working; toggled => { root.voices-changed(); } }
+                            }
+                            Hint { text: !root.any-voice ? "Turn on at least one." : root.chatterbox ? "More voices take longer, but it learns more accents." : "Chatterbox adds more accents, but takes longer."; }
+                        }
+                    }
+                }
+                Card {
+                    x: self.width + 12px; width: (parent.width - 12px) / 2;
+                    VerticalLayout {
+                        padding: 20px; padding-top: 16px; padding-bottom: 12px; spacing: 6px;
+                        Title { text: "Don't wake up for"; }
+                        ignore-box := LineEdit { placeholder-text: "Names that sound like it, with commas"; enabled: !root.working; accessible-label: "Don't wake up for"; }
+                        Rectangle { height: 2px; }
+                        HorizontalLayout {
+                            height: 22px;
+                            Title { text: "Similar words it found"; vertical-alignment: center; horizontal-stretch: 1; }
+                            if root.listened && root.words.length > 0: Link { text: "Tick all"; enabled: !root.working; clicked => { root.tick-all(true); } }
+                            if root.listened && root.words.length > 0: Link { text: "Untick all"; enabled: !root.working; clicked => { root.tick-all(false); } }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            if !root.listened || root.words.length == 0: VerticalLayout {
+                                alignment: start;
+                                Hint { text: root.listened ? "No similar words found." : "Press Listen first to see them. It learns to ignore them, and you can untick the ones you don't want."; }
+                            }
+                            if root.listened && root.words.length > 0: list := ScrollView {
+                                property <int> columns: max(1, floor(self.visible-width / 118px));
+                                content-width: self.visible-width;
+                                content-height: ceil(root.words.length / self.columns) * 30px;
+                                for w[i] in root.words: CheckBox {
+                                    x: mod(i, list.columns) * (list.visible-width / list.columns);
+                                    y: floor(i / list.columns) * 30px;
+                                    width: list.visible-width / list.columns;
+                                    height: 30px;
+                                    text: w.text;
+                                    checked <=> w.on;
+                                    enabled: !root.working;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                visible: root.page == 1;
+                padding-left: 20px; padding-right: 20px; padding-bottom: 14px; spacing: 12px;
+                if root.files.length == 0: Card { Hint { text: "The wake words you make show up here."; font-size: 14px; } }
+                if root.files.length > 0: Card {
+                    width: 230px;
+                    StandardListView {
+                        x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                        accessible-label: "My wake words";
+                        model: root.files; current-item <=> root.file;
+                        current-item-changed(i) => { root.file-changed(); }
+                    }
+                }
+                if root.files.length > 0: Card {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        padding: 20px; padding-top: 16px; padding-bottom: 16px; spacing: 10px;
+                        Text { text: root.file-name; font-size: 18px; font-weight: 600; overflow: elide; }
+                        if root.scores.length > 0: VerticalLayout {
+                            spacing: 12px;
+                            HorizontalLayout { Hint { text: ""; horizontal-stretch: 1; } Hint { text: "Quiet"; width: 100px; } Hint { text: "With noise"; width: 100px; } }
+                            for s in root.scores: HorizontalLayout { Text { text: s.what; horizontal-stretch: 1; } Text { text: s.quiet; width: 100px; font-weight: 600; } Text { text: s.noisy; width: 100px; font-weight: 600; } }
+                        }
+                        Rectangle { height: 2px; }
+                        Text { text: root.stats; color: Look.soft; font-size: 13px; wrap: word-wrap; }
+                        Rectangle { vertical-stretch: 1; }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            Button { text: "Show the file"; clicked => { root.show-file(); } }
+                            Button { text: root.tested ? "Test it again" : "Test it"; enabled: !root.working; clicked => { root.test(); } }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            background: Look.card;
+            min-height: 60px;
+            Rectangle { y: 0; height: 1px; background: Look.line; }
+            HorizontalLayout {
+                padding: 12px; padding-left: 20px; padding-right: 20px; spacing: 16px;
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center; spacing: root.working ? 7px : 1px;
+                    if root.working: Text { text: root.step; accessible-live-region: polite; }
+                    if root.working: ProgressIndicator { progress: max(0, root.progress); indeterminate: root.progress < 0; }
+                    if !root.working && root.result-title != "": Title { text: root.result-title; wrap: word-wrap; accessible-live-region: polite; }
+                    if !root.working && root.result-text != "": Hint { text: root.result-text; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.working: Button { text: "Stop"; min-width: 110px; clicked => { root.stop(); } }
+                        if !root.working && root.page == 0: Button { text: "Listen first"; min-width: 110px; enabled: root.any-voice; clicked => { root.listen(); } }
+                        if !root.working && root.page == 0: Button { text: "Make it"; primary: true; min-width: 110px; enabled: root.any-voice; clicked => { root.make(); } }
+                    }
+                }
+            }
+        }
+    }
+}

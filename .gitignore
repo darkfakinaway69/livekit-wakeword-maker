@@ -5,3 +5,6 @@ models/
 voices/
 __pycache__/
 *.pyc
+app/target/
+*.exe
+*.zip

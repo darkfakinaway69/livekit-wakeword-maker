@@ -697,7 +697,7 @@ def make(a: argparse.Namespace) -> None:
 
 
 def save_results(a: argparse.Namespace, results: dict[str, dict[str, list[int]]] | None = None) -> None:
-    """models/hey_robot.json, next to the model: what it was tested with and how it did, for the window (app.ps1)."""
+    """models/hey_robot.json, next to the model: what it was tested with and how it did, for the window (app)."""
     from datetime import datetime
 
     path = Path(a.model).with_suffix(".json")

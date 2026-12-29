@@ -4,7 +4,7 @@ Type a phrase and get a [LiveKit WakeWord 2](https://github.com/livekit/livekit-
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/darkfakinaway69)
 
-<img src="docs/app.png" width="380" alt="The app, with boxes for the wake word and switches for the voices"> <img src="docs/results.png" width="380" alt="The test results of a finished wake word">
+<img src="docs/app.png" width="380" alt="The app: the wake word on the left, words it should ignore on the right"> <img src="docs/results.png" width="380" alt="An example of the test results of a finished wake word">
 
 ## What you need
 
@@ -18,12 +18,12 @@ A wake word takes about 50 minutes on an RTX 3060. The first run also downloads 
 
 ## Make a wake word
 
-1. **Code → Download ZIP**, then unpack it.
+1. Download **Wake-Word-Maker.zip** from the [newest release](https://github.com/darkfakinaway69/livekit-wakeword-maker/releases/latest), then unpack it.
 2. Close games and other big programs.
-3. Double-click **Wake Word Maker.cmd** and type your phrase.
-4. Press **Listen first**. Sounds wrong? Spell it the way it sounds. It also shows the similar words it will learn to ignore: untick the ones you don't want.
-5. Fill in **Don't wake up for** with names and words that sound like it.
-6. Press **Make it**. Your wake word is in the `models` folder.
+3. Open **Wake Word Maker.exe** and type your phrase. If Windows warns about it (it isn't signed), choose **More info → Run anyway**.
+4. Press **Listen first**, then the numbers to hear it. Sounds wrong? Spell it the way it sounds.
+5. Fill in **Don't wake up for** with names that sound like it, and untick similar words you don't want in the list.
+6. Press **Make it**. Your wake word is in the `models` folder, and **My wake words** shows how it did.
 
 **Tip:** similar names make the biggest difference. For "hey jarvis" that's "hey travis, hey charles, hey james". Still wakes up by mistake? Add those words and make it again. Always try it with your own voice.
 
@@ -52,6 +52,8 @@ powershell -ExecutionPolicy Bypass -File make.ps1 check "hey robot" -Model model
 | `-Sensitivity 0.6` | Lower wakes up more easily, higher less. |
 | `-Clips 3` | More voice clips. |
 | `-Voices "piper, kokoro"` | Only some of the voices. |
+
+To build the window yourself, install [Rust](https://rustup.rs), run `cargo build --release` in the `app` folder, and put the `.exe` next to `make.ps1`.
 
 </details>
 
@@ -82,6 +84,8 @@ powershell -ExecutionPolicy Bypass -File make.ps1 make "hey robot" -Version 2.2.
 
 ## Credits
 
-This repo's code: Apache 2.0. Downloaded when it runs: LiveKit WakeWord and its dataset tool (Apache 2.0), [Piper](https://github.com/OHF-Voice/piper1-gpl) (GPL 3.0) with voices trained on LibriTTS, LibriTTS-R, VCTK and ARU (CC BY 4.0), [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) through kokoro-onnx (MIT), and [Chatterbox Turbo](https://huggingface.co/ResembleAI/chatterbox-turbo) (MIT) with [donated voices](https://huggingface.co/kyutai/tts-voices) from Kyutai's collection (CC0). LiveKit's tool also downloads recordings with their own licenses: check those before you sell anything made with this.
+This repo's code: Apache 2.0. The window is made with [Slint](https://slint.dev) (Royalty-free License 2.0). Downloaded when it runs: LiveKit WakeWord and its dataset tool (Apache 2.0), [Piper](https://github.com/OHF-Voice/piper1-gpl) (GPL 3.0) with voices trained on LibriTTS, LibriTTS-R, VCTK and ARU (CC BY 4.0), [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) through kokoro-onnx (MIT), and [Chatterbox Turbo](https://huggingface.co/ResembleAI/chatterbox-turbo) (MIT) with [donated voices](https://huggingface.co/kyutai/tts-voices) from Kyutai's collection (CC0). LiveKit's tool also downloads recordings with their own licenses: check those before you sell anything made with this.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-light.svg)](https://slint.dev)
 
 More apps and patches: [darkfakinaway69](https://github.com/darkfakinaway69).
