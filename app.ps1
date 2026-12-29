@@ -32,7 +32,7 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
     <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">These wake it too. Put commas between them. For example: robot, okay robot</TextBlock>
     <Label Target="{Binding ElementName=Ignore}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">Don't wake up for (optional)</Label>
     <TextBox x:Name="Ignore" Margin="0,8,0,0" MaxLength="300"/>
-    <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">Words that sound like it. Put commas between them. For example: rabbit, robert</TextBlock>
+    <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">Tip: add names and words that sound like it, so it wakes up by mistake less often. For hey jarvis, for example: hey travis, hey charles, hey james</TextBlock>
     <Label Target="{Binding ElementName=Level}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">How easily should it wake up?</Label>
     <ComboBox x:Name="Level" Margin="0,8,0,0" Padding="10,8"/>
     <TextBox x:Name="Custom" Margin="0,8,0,0" MaxLength="5" Visibility="Collapsed" AutomationProperties.Name="Your own value, from 0.1 to 0.9"/>

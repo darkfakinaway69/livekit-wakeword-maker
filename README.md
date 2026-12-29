@@ -22,9 +22,10 @@ A wake word takes about 50 minutes on an RTX 3060. The first run also downloads 
 2. Close games and other big programs.
 3. Double-click **Wake Word Maker.cmd** and type your phrase.
 4. Press **Listen first**. Sounds wrong? Spell it the way it sounds.
-5. Press **Make it**. Your wake word is in the `models` folder.
+5. Fill in **Don't wake up for** with names and words that sound like it.
+6. Press **Make it**. Your wake word is in the `models` folder.
 
-Wakes up by mistake? Add those words to **Don't wake up for** and make it again. Always try it with your own voice.
+**Tip:** similar names make the biggest difference. For "hey jarvis" that's "hey travis, hey charles, hey james". Still wakes up by mistake? Add those words and make it again. Always try it with your own voice.
 
 **In [BYD Destroyer Assistant](https://github.com/darkfakinaway69/BYD-Destroyer-Assistant):** copy the `.onnx` to the car, then **Settings → Wake word → Wake word model → Import file**.
 
@@ -56,7 +57,7 @@ powershell -ExecutionPolicy Bypass -File make.ps1 check "hey robot" -Model model
 <details>
 <summary><b>How good is it?</b></summary>
 
-"Hey jarvis" made with this, against LiveKit's own, on the same computer voices:
+"Hey jarvis" made with this and eight names in **Don't wake up for**, against LiveKit's own, on the same computer voices:
 
 | | LiveKit's own | Made with this |
 |---|---|---|
@@ -66,7 +67,7 @@ powershell -ExecutionPolicy Bypass -File make.ps1 check "hey robot" -Model model
 | Woke up to other similar words | 217 of 1,506 | 167 of 1,506 |
 | Woke up to normal talk | 0 of 612 | 0 of 612 |
 
-In quiet, similar words woke it slightly more often (43 against 36 of 502). Real people can give other results.
+Without those names it woke up to 219 of the other names and 231 of the listed ones, more than LiveKit's own. In quiet, similar words woke it slightly more often (43 against 36 of 502). Real people can give other results.
 
 </details>
 
