@@ -77,12 +77,6 @@ def free_memory() -> float:
     return now.free / 1e9 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(now)) else 999.0
 
 
-def helpers(free: float) -> int:
-    """How many programs prepare the training clips. Each takes about 3 GB, next to 7 GB for the training itself, and 3 GB
-    stays free for the rest of the PC. LiveKit uses 6, but 2 were as fast (20.6 minutes against 20.0 on an RTX 3060)."""
-    return max(1, min(3, int((free - 10) // 3)))
-
-
 def wait_for_memory(need: float, minutes: float = 15) -> float:
     """Waits until `need` GB is free: another program may have started since. Gives up with a clear message."""
     until, said = time.time() + minutes * 60, False
@@ -507,6 +501,25 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
         replace(module, "Synthesizer", Synthesizer)
     replace(generate, "load_voices", load_voices)
 
+    synth_all = generate.Generator._synth_all
+
+    async def _synth_all(self, plans, progress=None):  # type: ignore[no-untyped-def]
+        """Never has all voice engines in memory: first Chatterbox (slow, on the graphics card) with Kokoro, then Piper.
+        Only the order changes, not the clips."""
+        plans = [p for p in plans if p.utt is not None]
+        first = [p for p in plans if p.voice.id.startswith(("chatterbox:", "kokoro:"))]
+        last = [p for p in plans if not p.voice.id.startswith(("chatterbox:", "kokoro:"))]
+
+        def after(before):  # type: ignore[no-untyped-def]
+            return progress and (lambda stage, done, total: progress(stage, before + done, len(plans)))
+
+        failed = await synth_all(self, first, after(0))
+        CHATTERBOX.stop()
+        KOKORO.forget()
+        return failed | await synth_all(self, last, after(len(first)))
+
+    replace(generate.Generator, "_synth_all", _synth_all)
+
     class TextSampler(generate.TextSampler):
         """Gives the phrases in --ignore their IGNORE_SHARE, and never teaches a way to say the wake word as a mistake:
         for "hey robot", LiveKit makes "robot" one, but it can be another way to say it."""
@@ -554,8 +567,11 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
     train = loop.train
 
     def _train(det, data, cfg, **more):  # type: ignore[no-untyped-def]
-        n = helpers(wait_for_memory(12))
-        return train(det, data, dataclasses.replace(cfg, n_adv=ALIKE_ROWS, workers=n), **more)
+        wait_for_memory(9)
+        if len(data) == 1:
+            data = data[0]  # from a list, the training and each of its helpers load all clips; like this they share them from the disk
+        # LiveKit uses 6 helpers to prepare the clips, about 2 GB each; with one, training took 24 minutes instead of 20
+        return train(det, data, dataclasses.replace(cfg, n_adv=ALIKE_ROWS, workers=1), **more)
 
     replace(loop, "train", _train)
     # all ways take turns ("Hey Robot", "Robot", "Hey Robot!", "Robot!"...), so the few samples of `listen` have each of them
@@ -636,7 +652,7 @@ def make(a: argparse.Namespace) -> None:
     config = config_for(a)
     if (free := shutil.disk_usage(HERE).free / 1e9) < 5:
         raise RuntimeError(f"there is only {free:.1f} GB of free space on this disk. It needs at least 5 GB.")
-    wait_for_memory(14)
+    wait_for_memory(11)
     if os.name == "nt":
         import ctypes
 

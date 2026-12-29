@@ -10,11 +10,11 @@ Type a phrase and get a [LiveKit WakeWord 2](https://github.com/livekit/livekit-
 
 | | |
 |---|---|
-| Free memory (RAM) | **At least 14 GB free.** A PC with 32 GB is best. |
+| Free memory (RAM) | **At least 11 GB free.** A PC with 32 GB is best. |
 | Free disk space | About 15 GB, and 10 GB more with Chatterbox |
 | Graphics card | NVIDIA recommended. Without one it takes many hours. |
 
-A wake word takes about 45 minutes on an RTX 3060. The first run also downloads several GB.
+A wake word takes about 50 minutes on an RTX 3060. The first run also downloads several GB.
 
 ## Make a wake word
 
