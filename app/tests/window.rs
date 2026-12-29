@@ -15,6 +15,7 @@ const MAKE: &str = r#"param([Parameter(Position=0)]$Command,[Parameter(Position=
 Set-Content -Encoding utf8 "$PSScriptRoot\call.txt" "$Command|$Phrase|say=$Say|ignore=$Ignore|skip=$Skip|voices=$Voices|level=$Sensitivity|model=$(if($Model){Split-Path $Model -Leaf})|$NoUpdate"
 if ($Phrase -eq "break it") { Write-Host "error: This is a test error."; exit 1 }
 if ($Phrase -eq "hey slow") { Start-Sleep 60 }
+if ($Phrase -eq "hey wait") { Write-Host "Training on: a card"; Write-Host "Waiting: only 1.2 GB of memory is free and it needs 11. Close other programs (games, emulators, browsers)."; Start-Sleep 3; Write-Host "Starting Chatterbox..."; Start-Sleep 60 }
 if ($Command -eq "listen") { Write-Host "6 samples in $PSScriptRoot\data\it's a preview"; Write-Host "Play them."; Write-Host "Similar words: $(if($Phrase -eq 'hey robot'){'hey robert, hey rabbit, hey robust, hey roast, hey roma, hey rotate, hey reboot, hey hobart, hey robes, hey rebate, hey probate, hey robo, hey rollout, hey reebok, hey roped, hey rojas, hey crowbar, hey roebuck, hey rebut, hey rebar, hey croat, hey'}else{'hey marvel, hey marcus'})" }
 if ($Command -eq "make") { Write-Host "  train standard: 3000/5000"; Start-Sleep 2; $n=$Phrase -replace ' ','_'; Copy-Item "$PSScriptRoot\s.json" "$PSScriptRoot\models\$n.json"; Set-Content "$PSScriptRoot\models\$n.onnx" x; Write-Host "Trained in 1.0 min: $PSScriptRoot\models\$n.onnx" }
 exit 0
@@ -117,6 +118,12 @@ async fn steps(t: Test) {
     ui.set_page(0); ui.set_phrase("hey slow".into()); ui.invoke_make(); wait(1500).await;
     ui.invoke_stop();
     check("stop", format!("{} {}", ui.get_working(), ui.get_result_title()), "false Stopped");
+    ui.set_phrase("hey wait".into()); ui.invoke_make(); wait(2500).await;
+    check("waiting for memory", format!("{} {}", ui.get_step(), ui.get_progress()), "Waiting for memory: 11 GB has to be free. Close games, emulators and browsers. -1");
+    t.shot("7waiting");
+    wait(3000).await;
+    check("going on after the wait", ui.get_step(), "Starting...");
+    ui.invoke_stop();
     ui.set_phrase("it's hey-day \u{e9}\u{2019}; $x".into()); ui.invoke_listen(); finish(&t).await;
     check("odd characters", t.call().split('|').nth(1).unwrap_or(""), "it's hey-day \u{e9} x");
     let again = app::App::open(t.root.clone()).unwrap();
@@ -135,6 +142,10 @@ fn main() {
     assert_eq!(text::level("1e-1"), None);
     assert_eq!(text::quote("it's \u{2019}"), "'it''s \u{2019}\u{2019}'");
     assert_eq!(text::progress("  tts piper: 5/10\n  the wake word, quiet: woke up 4/5 times").unwrap().0, "Making the voices: 50%");
+    let wait = "Voices ready\n  tts piper: 5/10\nWaiting: only 1.2 GB of memory is free and it needs 9. Close other programs.\r\n";
+    assert!(text::progress(wait).unwrap().0.starts_with("Waiting for memory: 9 GB"));
+    assert_eq!(text::progress(&format!("{wait}  train standard: 1/2")).unwrap().0, "Training: 50%");
+    assert_eq!(text::progress("Getting LiveKit's trainer..."), None);
     let root = std::env::temp_dir().join(format!("wake word test's {}", std::process::id()));
     for d in [".venv/Scripts", ".venv-chatterbox", "models", "data/it's a preview"] { fs::create_dir_all(root.join(d)).unwrap() }
     for i in 1..7 { fs::write(root.join(format!("data/it's a preview/0{i}.wav")), "").unwrap() }

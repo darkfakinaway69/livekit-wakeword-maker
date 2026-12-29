@@ -4674,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "wake-word-maker"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "raw-window-handle",
  "serde_json",

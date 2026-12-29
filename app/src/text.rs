@@ -37,17 +37,21 @@ const STEPS: [(&str, &str, f32, f32); 7] = [
     (" mix ", "Adding noise and rooms", 0.25, 0.30), ("train standard", "Training", 0.30, 0.95),
     ("calibrate", "Finishing", 0.95, 0.97), ("export", "Finishing", 0.95, 0.97), (" check ", "Testing", 0.0, 1.0)];
 
-/// What to show for the last step in the output, like "  train standard: 3000/5000".
+/// What to show for the last step in the output, like "  train standard: 3000/5000". A part below 0: not known.
 pub fn progress(output: &str) -> Option<(String, f32)> {
+    // maker.py says this once, and prints something else when it goes on.
+    let waiting = output.lines().rfind(|l| !l.trim().is_empty()).and_then(|l| l.strip_prefix("Waiting: ")?.split_once("it needs ")?.1.split_once('.'));
+    if let Some((need, _)) = waiting { return Some((format!("Waiting for memory: {need} GB has to be free. Close games, emulators and browsers."), -1.0)) }
     if output.contains("Trained in") { return Some(("Checking how well it works".into(), 0.97)) }
-    let (stage, part) = output.lines().rev().find_map(|l| {
+    let last = output.lines().rev().find_map(|l| {
         let (stage, rest) = l.strip_prefix("  ")?.split_once(": ")?;
         if !stage.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ' ') { return None }
         if rest.starts_with("...") { return Some((stage, 0.0)) }
         let (done, all) = rest.split_once('/')?;
         let (done, all): (f32, f32) = (done.parse().ok()?, all.trim_end().parse().ok()?);
         Some((stage, if all > 0.0 { (done / all).min(1.0) } else { 0.0 }))
-    })?;
+    });
+    let Some((stage, part)) = last else { return output.contains("\nWaiting: ").then(|| ("Starting...".into(), -1.0)) };
     let stage = format!(" {stage} ");
     let (_, name, from, to) = STEPS.iter().find(|s| stage.contains(s.0))?;
     let shown = if part > 0.0 { format!("{name}: {:.0}%", part * 100.0) } else { format!("{name}...") };
