@@ -33,6 +33,8 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
     <Label Target="{Binding ElementName=Ignore}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">Don't wake up for (optional)</Label>
     <TextBox x:Name="Ignore" Margin="0,8,0,0" MaxLength="300"/>
     <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">Tip: add names and words that sound like it, so it wakes up by mistake less often. For hey jarvis, for example: hey travis, hey charles, hey james</TextBlock>
+    <CheckBox x:Name="Similar" Margin="0,10,0,0" IsChecked="True">Also ignore similar words it finds (recommended)</CheckBox>
+    <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">Listen first shows them, so you can choose.</TextBlock>
     <Label Target="{Binding ElementName=Level}" Padding="0" Margin="0,18,0,0" FontWeight="SemiBold">How easily should it wake up?</Label>
     <ComboBox x:Name="Level" Margin="0,8,0,0" Padding="10,8"/>
     <TextBox x:Name="Custom" Margin="0,8,0,0" MaxLength="5" Visibility="Collapsed" AutomationProperties.Name="Your own value, from 0.1 to 0.9"/>
@@ -51,6 +53,12 @@ Add-Type -Namespace Win -Name Power -MemberDefinition '[DllImport("kernel32.dll"
       <WrapPanel x:Name="Samples" Margin="0,8,0,0"/>
       <Label Target="{Binding ElementName=Say}" Padding="0" Margin="0,12,0,0">Said wrong? Type your wake word the way it sounds:</Label>
       <TextBox x:Name="Say" Margin="0,8,0,0" MaxLength="120"/>
+      <StackPanel x:Name="SimilarBox" Visibility="Collapsed" Margin="0,18,0,0">
+        <TextBlock FontWeight="SemiBold">Similar words it learns to ignore</TextBlock>
+        <TextBlock Foreground="#59606E" FontSize="13" Margin="0,6,0,0" TextWrapping="Wrap">Untick the ones it doesn't need to ignore.</TextBlock>
+        <Border Margin="0,8,0,0" Background="White" BorderBrush="#8A93A3" BorderThickness="1"><ScrollViewer MaxHeight="170" VerticalScrollBarVisibility="Auto"><WrapPanel x:Name="SimilarWords" Margin="10,6,0,8"/></ScrollViewer></Border>
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0"><Button x:Name="TickAll" Padding="12,5" FontSize="13">Tick all</Button><Button x:Name="TickNone" Margin="8,0,0,0" Padding="12,5" FontSize="13">Untick all</Button></StackPanel>
+      </StackPanel>
     </StackPanel>
     <StackPanel x:Name="Working" Visibility="Collapsed" Margin="0,24,0,0">
       <ProgressBar x:Name="Bar" Height="8" Maximum="100" Foreground="#1F5FD0" Background="#DDE2EB" BorderThickness="0"/>
@@ -146,8 +154,28 @@ function Read-Boxes {
     $more = @(Get-Words $ui.More.Text)
     if ($more -and -not $say) { $say = @($phrase) }      # -Say replaces the phrase, so it has to be in there too
     $say = ($say + $more) -join ", "
-    @{ phrase = $phrase; say = $say; ignore = (Get-Words $ui.Ignore.Text) -join ", " }
+    @{ phrase = $phrase; say = $say; ignore = (Get-Words $ui.Ignore.Text) -join ", "; skip = (Get-Skip $phrase) }
 }
+# The similar words that are off: all of them, or the ones without a tick in the list that Listen made for this phrase.
+$script:similarFor = ""
+function Get-Skip([string]$Phrase) {
+    if (-not $ui.Similar.IsChecked) { return "all" }
+    if ($script:similarFor -ne $Phrase) { return "" }
+    $off = @($ui.SimilarWords.Children | Where-Object { -not $_.IsChecked } | ForEach-Object { $_.Content })
+    if ($off -and $off.Count -eq $ui.SimilarWords.Children.Count) { "all" } else { $off -join ", " }
+}
+function Show-Similar([string]$Phrase, [string[]]$Words) {
+    $off = @(if ($script:similarFor -eq $Phrase) { $ui.SimilarWords.Children | Where-Object { -not $_.IsChecked } | ForEach-Object { $_.Content } })
+    $ui.SimilarWords.Children.Clear()
+    foreach ($w in $Words) {
+        $c = New-Object Windows.Controls.CheckBox
+        $c.Content = $w; $c.IsChecked = $off -notcontains $w; $c.Width = 126; $c.FontSize = 13; $c.Margin = "0,4,0,0"
+        $ui.SimilarWords.Children.Add($c) | Out-Null
+    }
+    $script:similarFor = $Phrase
+    Show-SimilarBox
+}
+function Show-SimilarBox { $ui.SimilarBox.Visibility = if ($ui.Similar.IsChecked -and $ui.SimilarWords.Children.Count) { "Visible" } else { "Collapsed" } }
 
 # The results maker.py saved next to a model; $null if there are none.
 function Read-Results([string]$Name) {
@@ -234,6 +262,8 @@ function Start-Work([string]$What, $Words, [string]$Model) {
     $line += "& $(& $q "$PSScriptRoot\make.ps1") $What $(& $q $phrase)"
     if ($say) { $line += " -Say $(& $q $say)" }
     if ($ignore) { $line += " -Ignore $(& $q $ignore)" }
+    $skip = if ($What -eq "make") { $Words.skip } elseif ($What -eq "listen" -and -not $ui.Similar.IsChecked) { "all" }   # Listen shows all of them
+    if ($skip) { $line += " -Skip $(& $q $skip)" }
     if ($What -ne "check") { $line += " -Voices $(& $q ((Get-Voices) -join ', '))" }
     if ($What -eq "make") { $line += " -Sensitivity $(Format-Level (Get-Level))" }
     if ($Model) { $line += " -NoUpdate -Model $(& $q "$PSScriptRoot\models\$Model.onnx")" }
@@ -243,8 +273,8 @@ function Start-Work([string]$What, $Words, [string]$Model) {
     $script:job = Start-Process powershell "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $code" -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $script:job.Handle      # so its exit code can be read later
-    $script:doing = $What; $script:started = Get-Date
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Custom", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $false }
+    $script:doing = $What; $script:phrase = $phrase; $script:started = Get-Date
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Similar", "SimilarBox", "Level", "Custom", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $false }
     $ui.Result.Visibility = "Collapsed"; $ui.Working.Visibility = "Visible"
     $ui.Bar.Value = 0; $ui.Bar.IsIndeterminate = $true
     $ui.Step.Text = if ($first) { "Setting up (only the first time)..." } else { "Starting..." }
@@ -255,7 +285,7 @@ function Stop-Work {
     $timer.Stop()
     [Win.Power]::SetThreadExecutionState(2147483648) | Out-Null
     $script:job = $null
-    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Level", "Custom", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $true }
+    foreach ($b in "Listen", "Make", "Phrase", "More", "Ignore", "Similar", "SimilarBox", "Level", "Custom", "Say", "Files", "Test", "Piper", "Kokoro", "Chatterbox") { $ui[$b].IsEnabled = $true }
     Show-Voices
     $ui.Working.Visibility = "Collapsed"
 }
@@ -293,6 +323,8 @@ function Complete-Work {
             $ui.Samples.Children.Add($b) | Out-Null
         }
         $ui.SamplesBox.Visibility = "Visible"
+        if ($text -match '(?m)^Similar words: (.+?)\s*$') { Show-Similar $script:phrase ($Matches[1] -split ", ") }
+        elseif ($ui.Similar.IsChecked) { Show-Similar $script:phrase @() }
     } elseif ($what -eq "make" -and $code -eq 0 -and $text -match '(?m)^Trained in .+?: (.+?)\s*$') {
         $script:file = $Matches[1]
         Show-Result "Done: $(Split-Path $script:file -Leaf)" "See below how it did in the test. Now try it with your own voice." $true
@@ -315,6 +347,9 @@ function Stop-Job2 { & taskkill /T /F /PID $script:job.Id *> $null }
 
 $ui.Listen.Add_Click({ Start-Work "listen" (Read-Boxes) })
 $ui.Make.Add_Click({ Start-Work "make" (Read-Boxes) })
+$ui.Similar.Add_Click({ Show-SimilarBox })
+$ui.TickAll.Add_Click({ foreach ($c in $ui.SimilarWords.Children) { $c.IsChecked = $true } })
+$ui.TickNone.Add_Click({ foreach ($c in $ui.SimilarWords.Children) { $c.IsChecked = $false } })
 $ui.Test.Add_Click({ Start-Test })
 $ui.Files.Add_SelectionChanged({ Show-Stats })
 $ui.Cancel.Add_Click({ if ($script:job) { Stop-Job2; Stop-Work; Show-Result "Stopped" "" $false } })

@@ -21,7 +21,7 @@ A wake word takes about 50 minutes on an RTX 3060. The first run also downloads 
 1. **Code → Download ZIP**, then unpack it.
 2. Close games and other big programs.
 3. Double-click **Wake Word Maker.cmd** and type your phrase.
-4. Press **Listen first**. Sounds wrong? Spell it the way it sounds.
+4. Press **Listen first**. Sounds wrong? Spell it the way it sounds. It also shows the similar words it will learn to ignore: untick the ones you don't want.
 5. Fill in **Don't wake up for** with names and words that sound like it.
 6. Press **Make it**. Your wake word is in the `models` folder.
 
@@ -48,6 +48,7 @@ powershell -ExecutionPolicy Bypass -File make.ps1 check "hey robot" -Model model
 |---|---|
 | `-Say "hey robot, robot"` | Other spellings or ways to say it. Replaces the phrase, so include it too. |
 | `-Ignore "rabbit, robert"` | Words that shouldn't wake it. |
+| `-Skip "hey rabbit"` | Similar words from `listen` that it shouldn't learn to ignore. `-Skip all` leaves out all of them. |
 | `-Sensitivity 0.6` | Lower wakes up more easily, higher less. |
 | `-Clips 3` | More voice clips. |
 | `-Voices "piper, kokoro"` | Only some of the voices. |

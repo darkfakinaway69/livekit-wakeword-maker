@@ -109,6 +109,16 @@ def ignored(text: str, wake: list[str]) -> list[str]:
     return list(dict.fromkeys(found + [m for m in more if not any(says_phrase(m, w) for w in wake)]))
 
 
+def similar(phrase: str, ways: list[str], ignore: list[str]) -> list[str]:
+    """The words that sound like the wake word, which LiveKit's tool finds by itself. First the ones that change its end:
+    "hey rabbit" says more than "they robot". Not in it: ways to say the wake word, and what is in --ignore already."""
+    from livekit_wakeword_bench.text import adversarial_phrases
+
+    mine = {p.lower() for p in ignore}
+    found = [p for p, _ in adversarial_phrases(phrase) if p.lower() not in mine and not says_any(p, ways)]
+    return sorted(found, key=lambda p: p.split()[0] != phrase.lower().split()[0])
+
+
 def says_any(text: str, ways: list[str]) -> bool:
     """Whether `text` has one of these ways to say the wake word in it, going by sound."""
     from livekit_wakeword_bench.text import phonetic_distance
@@ -441,8 +451,9 @@ def engines(text: str) -> list[str]:
     return [e for e in ENGINES if e in picked] or ENGINES
 
 
-def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
-    """Swaps LiveKit's paid voices for free ones. `ways`: how the voices read the phrase. `use`: which engines."""
+def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -> None:
+    """Swaps LiveKit's paid voices for free ones. `ways`: how the voices read the phrase. `use`: which engines.
+    `skip`: which of the similar words that were found it doesn't practise with, or "all"."""
     from importlib import import_module
 
     import numpy as np
@@ -501,6 +512,7 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
         replace(module, "Synthesizer", Synthesizer)
     replace(generate, "load_voices", load_voices)
 
+    skipped = {p.lower() for p in words(skip)}
     synth_all = generate.Generator._synth_all
 
     async def _synth_all(self, plans, progress=None):  # type: ignore[no-untyped-def]
@@ -527,7 +539,8 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
         def __init__(self, wake_word, positive_texts, hard_negatives, *more):  # type: ignore[no-untyped-def]
             super().__init__(wake_word, positive_texts, hard_negatives, *more)
             mine = set(hard_negatives)
-            keep = [i for i, (p, _) in enumerate(self.adv) if p in mine or not says_any(p, ways)]
+            keep = [i for i, (p, _) in enumerate(self.adv)
+                    if p in mine or not (skip == "all" or p.lower() in skipped or says_any(p, ways))]
             self.adv, self.adv_weights = [self.adv[i] for i in keep], [self.adv_weights[i] for i in keep]
             for name in ("filler", "carrier_after", "carrier_before"):
                 setattr(self, name, [t for t in getattr(self, name) if not says_any(t, ways)])
@@ -543,6 +556,8 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES) -> None:
     replace(generate, "TextSampler", TextSampler)
     # LiveKit uses the clips of the last time again if the words are the same, also when they were shared out in another way or have other voices
     stale, clips, recipe = pipeline._stale, pipeline._generate, f"{PRACTICE}, {'+'.join(use)}"
+    if skip:
+        recipe += f", without {', '.join(sorted(skipped))}"
 
     def _stale(out, *more):  # type: ignore[no-untyped-def]
         made = out / "practice.txt"
@@ -600,6 +615,9 @@ def listen(a: argparse.Namespace) -> None:
     folder = {c.path.parent for c in clips if c.path}
     print(f"\n{sum(c.path is not None for c in clips)} samples in {', '.join(str(f.resolve()) for f in folder)}")
     print("Play them. Said wrong? Spell it the way it sounds, for example: -Say \"hey gladdos\"  (maker.py: --say)")
+    if a.skip != "all" and (found := similar(a.phrase, spellings(a), ignored(a.ignore, [a.phrase, *spellings(a)]))):
+        print(f"Similar words: {', '.join(found)}")
+        print("It learns not to wake up for these. Leave some out with -Skip \"hey rabbit, hey robert\", or all with -Skip all  (maker.py: --skip)")
 
 
 def more_sensitive(path: Path, score: float) -> None:
@@ -685,11 +703,11 @@ def save_results(a: argparse.Namespace, results: dict[str, dict[str, list[int]]]
     path = Path(a.model).with_suffix(".json")
     data = {"phrase": a.phrase, "say": a.say, "ignore": a.ignore}
     if a.command == "make":
-        data |= {"sensitivity": a.sensitivity, "voices": ", ".join(engines(a.voices))}
+        data |= {"sensitivity": a.sensitivity, "voices": ", ".join(engines(a.voices))} | ({"skip": a.skip} if a.skip else {})
     else:  # a check doesn't know how the model was made, but an earlier make wrote it down
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
-            data |= {k: old[k] for k in ("sensitivity", "voices") if k in old}
+            data |= {k: old[k] for k in ("sensitivity", "voices", "skip") if k in old}
         except (OSError, ValueError, TypeError):
             pass
     if results:
@@ -749,6 +767,7 @@ def main() -> None:
     p.add_argument("phrase", help='the wake word, e.g. "hey robot"')
     p.add_argument("--say", default="", help='how the voices should read it, if they say it wrong or there are several ways; commas between')
     p.add_argument("--ignore", default="", help='phrases that must not wake it, commas between, e.g. "hey rabbit, robert"')
+    p.add_argument("--skip", default="", help='similar words it found by itself (listen shows them) that it should not practise with, commas between; or all')
     p.add_argument("--voices", default="", help=f"which voices to train with, commas between; all if left out: {', '.join(ENGINES)}")
     p.add_argument("--clips", type=float, default=CLIPS, help="more (3) or fewer (1) voice clips")
     p.add_argument("--sensitivity", type=float, default=SENSITIVITY, help="0.5 = LiveKit's own; lower wakes up more easily")
@@ -757,6 +776,7 @@ def main() -> None:
     p.add_argument("--model", default="", help="check: the .onnx to check")
     a = p.parse_args()
     a.phrase = " ".join(a.phrase.split())
+    a.skip = " ".join(a.skip.lower().split())
     if not any(c.isalpha() for c in a.phrase):
         p.error("type a phrase made of letters")
     if not 0.1 <= a.sensitivity <= 0.9:
@@ -764,7 +784,7 @@ def main() -> None:
     if a.command == "check" and not a.model:
         p.error("check needs --model")
     try:
-        use_free_voices(spellings(a), engines(a.voices))
+        use_free_voices(spellings(a), engines(a.voices), a.skip)
         {"listen": listen, "make": make, "check": check}[a.command](a)
     except RuntimeError as e:  # LiveKit's own messages say what to fix
         sys.exit(f"\nStopped: {e}")
