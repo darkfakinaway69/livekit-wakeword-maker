@@ -80,6 +80,7 @@ export component AppWindow inherits Window {
 
     in-out property <bool> working;
     in property <string> step;
+    in property <string> detail;         // what it does right now, below the step
     in property <float> progress;        // below 0: not known yet
     in property <string> result-title;
     in property <string> result-text;
@@ -250,6 +251,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1; alignment: center; spacing: root.working ? 7px : 1px;
                     if root.working: Text { text: root.step; wrap: word-wrap; accessible-live-region: polite; }
                     if root.working: ProgressIndicator { progress: max(0, root.progress); indeterminate: root.progress < 0; }
+                    if root.working: Hint { text: root.detail; }
                     if !root.working && root.result-title != "": Title { text: root.result-title; wrap: word-wrap; accessible-live-region: polite; }
                     if !root.working && root.result-text != "": Hint { text: root.result-text; }
                 }

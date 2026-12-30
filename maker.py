@@ -21,6 +21,7 @@ import shutil
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from itertools import zip_longest
 from pathlib import Path
 
@@ -61,6 +62,54 @@ CHECK_VOICES = ["en_US-joe-medium#0", "en_US-ljspeech-high#0", "kokoro:am_michae
 
 def words(text: str) -> list[str]:
     return [t.strip() for t in (text or "").split(",") if t.strip()]
+
+
+doing = ""  # what now() said last
+
+
+def now(text: str) -> None:
+    """Says what it's busy with, for steps without a count. The window (app) shows it below the step."""
+    global doing
+    doing = text
+    print(f"Now: {text}", flush=True)
+
+
+@contextmanager
+def downloads(*folders: Path):  # type: ignore[no-untyped-def]
+    """While files arrive in these folders, now() also says how much was downloaded."""
+
+    def size() -> int:
+        total = 0
+        for folder in folders:
+            for f in folder.rglob("*"):
+                try:
+                    total += f.stat().st_size if f.is_file() and not f.is_symlink() else 0
+                except OSError:  # just renamed
+                    pass
+        return total
+
+    def watch() -> None:
+        last = before
+        while not done.wait(3):
+            if (new := size()) > last and new - before > 1e6:
+                last, got = new, (new - before) / 1e6
+                print(f"Now: {doing}: {f'{got / 1000:.1f} GB' if got >= 1000 else f'{got:.0f} MB'} downloaded", flush=True)
+
+    before, done = size(), threading.Event()
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        done.set()
+        watcher.join()  # so it never says this after the next step has started
+
+
+def hub(name: str) -> Path:
+    """Where Hugging Face's downloads of this one go."""
+    from huggingface_hub.constants import HF_HUB_CACHE
+
+    return Path(HF_HUB_CACHE) / f"models--{name.replace('/', '--')}"
 
 
 def free_memory() -> float:
@@ -197,9 +246,9 @@ def download(name: str) -> str:
     path = HERE / "voices" / name
     if not path.exists():
         path.parent.mkdir(exist_ok=True)
-        print(f"Downloading {name}...", flush=True)
         part = path.with_name(name + ".part")
-        with urllib.request.urlopen(KOKORO_URL + name, timeout=60) as web, open(part, "wb") as f:  # it never waits forever
+        part.unlink(missing_ok=True)
+        with downloads(path.parent), urllib.request.urlopen(KOKORO_URL + name, timeout=60) as web, open(part, "wb") as f:  # it never waits forever
             shutil.copyfileobj(web, f)
         with open(part, "rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != KOKORO_FILES[name]:
@@ -217,6 +266,7 @@ class KokoroVoices:
     def engine(self):  # type: ignore[no-untyped-def]
         with self._load:
             if self._kokoro is None:
+                now("Loading the Kokoro voices")
                 from kokoro_onnx import Kokoro
 
                 self._kokoro = Kokoro(*(download(name) for name in KOKORO_FILES))
@@ -274,14 +324,15 @@ class Chatterbox:
         if not python.exists():
             raise RuntimeError("Chatterbox isn't installed. make.ps1 installs it, or leave it out: -Voices \"piper, kokoro\"")
         self._starts += 1
-        print("Starting Chatterbox...", flush=True)
+        now("Starting Chatterbox")
         (HERE / "data").mkdir(exist_ok=True)
         with open(HERE / "data" / "chatterbox.log", "a" if self._voices else "w", encoding="utf-8") as log:
             self._job = subprocess.Popen([str(python), str(HERE / "chatterbox_voices.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=log, text=True, encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1", "NUMBA_CACHE_DIR": str(HERE / "data" / "numba")})
             # NUMBA_CACHE_DIR: a package keeps files next to itself, and where Windows doesn't allow that it tries forever
         self._read(self.START)
-        ready = self._read(self.DOWNLOAD)
+        with downloads(hub("kyutai/tts-voices"), hub("ResembleAI/chatterbox-turbo")):
+            ready = self._read(self.DOWNLOAD)
         self._voices, self._rate = ready["voices"], ready["rate"]
 
     def _read(self, patience: float | None = None) -> dict:
@@ -290,13 +341,16 @@ class Chatterbox:
             watch.daemon = True
             watch.start()
         try:
-            line = self._job.stdout.readline()
+            while line := self._job.stdout.readline():
+                got = json.loads(line)
+                if "now" not in got:
+                    break
+                now(got["now"])
         finally:
             if watch:
                 watch.cancel()
         if not line:
             raise RuntimeError("it stopped (details: data\\chatterbox.log)")
-        got = json.loads(line)
         if "error" in got:
             raise RuntimeError(got["error"])
         return got
@@ -467,12 +521,16 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
     generate, preview, tts = (import_module(f"livekit_wakeword_bench.{m}") for m in ("generate", "preview", "tts"))
 
     def load_voices(path=None, models=None):  # type: ignore[no-untyped-def]
-        voices = [
-            Voice(model=group, id=f"{name}#{i}", name=f"{name}-{i}", gender="unknown",
-                  accent="UK" if name.startswith("en_GB") else "US", accent_detail="")
-            for group, names in GROUPS.items() if "piper" in use and (not models or group in models)
-            for name in names for i in range(Piper.speakers(name))
-        ]
+        voices = []
+        if "piper" in use:
+            now("Checking the Piper voices")
+            with downloads(hub("rhasspy/piper-voices")):
+                voices += [
+                    Voice(model=group, id=f"{name}#{i}", name=f"{name}-{i}", gender="unknown",
+                          accent="UK" if name.startswith("en_GB") else "US", accent_detail="")
+                    for group, names in GROUPS.items() if not models or group in models
+                    for name in names for i in range(Piper.speakers(name))
+                ]
         if "kokoro" in use and (not models or KOKORO_GROUP in models):
             voices += [
                 Voice(model=KOKORO_GROUP, id=f"kokoro:{v}", name=v, gender="female" if v[1] == "f" else "male",
@@ -508,8 +566,13 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
             async with self._sem:
                 return await asyncio.to_thread(make)
 
-    for module in (generate, preview):
-        replace(module, "Synthesizer", Synthesizer)
+    class Samples(Synthesizer):
+        def __init__(self, *more, **named):  # type: ignore[no-untyped-def]
+            now("Making the samples")
+            super().__init__(*more, **named)
+
+    replace(generate, "Synthesizer", Synthesizer)
+    replace(preview, "Synthesizer", Samples)
     replace(generate, "load_voices", load_voices)
 
     skipped = {p.lower() for p in words(skip)}
@@ -537,6 +600,7 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
         for "hey robot", LiveKit makes "robot" one, but it can be another way to say it."""
 
         def __init__(self, wake_word, positive_texts, hard_negatives, *more):  # type: ignore[no-untyped-def]
+            now("Choosing what the voices will say")
             super().__init__(wake_word, positive_texts, hard_negatives, *more)
             mine = set(hard_negatives)
             keep = [i for i, (p, _) in enumerate(self.adv)
@@ -583,6 +647,7 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
 
     def _train(det, data, cfg, **more):  # type: ignore[no-untyped-def]
         wait_for_memory(9)
+        now("Loading the clips")
         if len(data) == 1:
             data = data[0]  # from a list, the training and each of its helpers load all clips; like this they share them from the disk
         # LiveKit uses 6 helpers to prepare the clips, about 2 GB each; with one, training took 24 minutes instead of 20
@@ -615,6 +680,7 @@ def listen(a: argparse.Namespace) -> None:
     folder = {c.path.parent for c in clips if c.path}
     print(f"\n{sum(c.path is not None for c in clips)} samples in {', '.join(str(f.resolve()) for f in folder)}")
     print("Play them. Said wrong? Spell it the way it sounds, for example: -Say \"hey gladdos\"  (maker.py: --say)")
+    now("Looking for similar words")
     if a.skip != "all" and (found := similar(a.phrase, spellings(a), ignored(a.ignore, [a.phrase, *spellings(a)]))):
         print(f"Similar words: {', '.join(found)}")
         print("It learns not to wake up for these. Leave some out with -Skip \"hey rabbit, hey robert\", or all with -Skip all  (maker.py: --skip)")
@@ -662,10 +728,12 @@ def make(a: argparse.Namespace) -> None:
     last = {"at": 0.0, "stage": ""}
 
     def progress(stage: str, done: int, total: int) -> None:
-        now = time.time()
-        if stage != last["stage"] or now - last["at"] > 15 or (total and done == total):
-            last.update(at=now, stage=stage)
+        at = time.time()
+        if stage != last["stage"] or at - last["at"] > 15 or (total and done == total):
+            last.update(at=at, stage=stage)
             print(f"  {stage}: {f'{done}/{total}' if total else '...'}", flush=True)
+            if stage in ("calibrate", "export"):
+                now({"calibrate": "Measuring how often it wakes up by mistake", "export": "Saving the file"}[stage])
 
     config = config_for(a)
     if (free := shutil.disk_usage(HERE).free / 1e9) < 5:
@@ -675,12 +743,14 @@ def make(a: argparse.Namespace) -> None:
         import ctypes
 
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # the PC stays awake until this is done
+    now("Checking LiveKit's base model and noise recordings")
     t = time.time()
     run_setup(config, progress=progress)
     CHATTERBOX.stop()
     PIPER.forget()
     KOKORO.forget()
     print(f"Voices ready ({(time.time() - t) / 60:.1f} min)", flush=True)
+    now("Loading LiveKit's base model")
     t = time.time()
     model = run_train(config, progress=progress)
     more_sensitive(Path(model), a.sensitivity)
@@ -727,6 +797,7 @@ def check(a: argparse.Namespace) -> None:
     from livekit.wakeword_train.data import noise_pool
 
     os.chdir(HERE)
+    now("Loading the wake word and the noise recordings")
     model = WakeWordModel(models=[a.model])
     noise = noise_pool()
     r = np.random.default_rng(7)
@@ -783,6 +854,7 @@ def main() -> None:
         p.error("--sensitivity goes from 0.1 (very sensitive) to 0.9")
     if a.command == "check" and not a.model:
         p.error("check needs --model")
+    now("Loading LiveKit's trainer")
     try:
         use_free_voices(spellings(a), engines(a.voices), a.skip)
         {"listen": listen, "make": make, "check": check}[a.command](a)

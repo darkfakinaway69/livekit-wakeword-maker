@@ -31,6 +31,23 @@ if (-not $uv) {
     Write-Host "  winget install astral-sh.uv" -ForegroundColor Cyan
     exit 1
 }
+# uv pip install, with what it downloads right now as "Now: ..." lines. The window (app) shows those.
+function Install-Packages {
+    $ErrorActionPreference = "Continue"      # uv writes everything to the error output, also when all is well
+    $busy = [ordered]@{}
+    # --torch-backend=auto: the PyTorch for this PC's graphics card (the normal one for Windows can't use it)
+    & $uv pip install --torch-backend=auto @args 2>&1 | ForEach-Object {
+        $line = "$_"
+        if ($line -match "^\s*Downloading (\S+) \((.+)\)") { $busy[$Matches[1]] = $Matches[2] }
+        elseif ($line -match "^\s*Downloaded (\S+)") { $busy.Remove($Matches[1]) }
+        elseif ($line -match "^Prepared ") { Write-Host "Now: Installing what was downloaded"; return }
+        else {
+            if ($line -notmatch "^(Using|Resolved|Installed|Uninstalled|Audited|Checked) |^\s+(Building|Built) |^ [-+~] ") { [Console]::Error.WriteLine($line) }
+            return
+        }
+        if ($busy.Count) { $first = @($busy.Keys)[0]; Write-Host "Now: Downloading $first ($($busy[$first]))$(if ($busy.Count -gt 1) { " and $($busy.Count - 1) more" })" }
+    }
+}
 $python = ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) {
     & $uv venv --python 3.13 .venv
@@ -38,10 +55,9 @@ if (-not (Test-Path $python)) {
     $NoUpdate = $false
 }
 if ($Version -or -not $NoUpdate) {
-    Write-Host "Getting LiveKit's trainer..."
+    Write-Host "Now: Checking for a new version of LiveKit's trainer"
     $trainer = if ($Version) { "livekit-wakeword[train]==$Version" } else { "livekit-wakeword[train]" }
-    # --torch-backend=auto: the PyTorch for this PC's graphics card (the normal one for Windows can't use it)
-    & $uv pip install --quiet --python $python --torch-backend=auto --upgrade-package livekit-wakeword --upgrade-package livekit-wakeword-bench $trainer piper-tts kokoro-onnx
+    Install-Packages --python $python --upgrade-package livekit-wakeword --upgrade-package livekit-wakeword-bench $trainer piper-tts kokoro-onnx
     if ($LASTEXITCODE) {
         if ($Version) { exit 1 }
         Write-Host "Couldn't update (no internet?). Going on with what is installed." -ForegroundColor Yellow
@@ -50,10 +66,10 @@ if ($Version -or -not $NoUpdate) {
 if (-not $Voices -and -not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { $Voices = "piper, kokoro" }      # Chatterbox would take hours
 $chatter = ".venv-chatterbox\Scripts\python.exe"
 if ($Command -ne "check" -and (-not $Voices -or $Voices -match "chatterbox") -and -not (Test-Path ".venv-chatterbox\ready.txt")) {
-    Write-Host "Getting Chatterbox (only the first time)..."
+    Write-Host "Now: Getting Chatterbox (only the first time)"
     & $uv venv --quiet --clear --python 3.13 .venv-chatterbox
     # setuptools: its watermark needs pkg_resources, which newer ones don't have
-    if (-not $LASTEXITCODE) { & $uv pip install --quiet --python $chatter --torch-backend=auto chatterbox-tts==0.1.7 "setuptools<81" }
+    if (-not $LASTEXITCODE) { Install-Packages --python $chatter chatterbox-tts==0.1.7 "setuptools<81" }
     if ($LASTEXITCODE) { Write-Host "error: Chatterbox could not be installed. Check your internet connection, or leave it out."; exit 1 }
     Set-Content ".venv-chatterbox\ready.txt" "0.1.7" -Encoding ascii
 }

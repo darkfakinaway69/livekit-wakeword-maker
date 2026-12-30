@@ -2,7 +2,7 @@
 use crate::{text, win};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
-use std::{cell::RefCell, fs, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, time::Duration};
+use std::{cell::RefCell, fs, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, time::{Duration, Instant}};
 use win::Buttons;
 
 slint::include_modules!();
@@ -12,7 +12,7 @@ enum Work { Listen, Make, Check }
 /// What goes to make.ps1. Empty: left out.
 #[derive(Default)]
 struct Order { phrase: String, say: String, ignore: String, skip: String }
-struct Job { child: Child, work: Work, phrase: String }
+struct Job { child: Child, work: Work, phrase: String, starting: &'static str, detail: String, since: Instant }
 
 const LEVELS: [f64; 4] = [0.4, 0.5, 0.6, 0.7];
 const LEVEL_NAMES: [&str; 4] = ["very easily", "easily", "balanced", "strictly"];
@@ -130,7 +130,7 @@ impl App {
         let q = text::quote;
         let mut line = String::from("$ProgressPreference='SilentlyContinue'; ");
         let uv = std::env::var_os("LOCALAPPDATA").is_some_and(|d| Path::new(&d).join(r"Microsoft\WinGet\Links\uv.exe").exists());
-        if !uv && !win::has("uv.exe") { line += "Write-Host 'Installing uv...'; winget install --id astral-sh.uv -e --accept-source-agreements --accept-package-agreements | Out-Null; " }
+        if !uv && !win::has("uv.exe") { line += "Write-Host 'Now: Installing uv, a small free program'; winget install --id astral-sh.uv -e --accept-source-agreements --accept-package-agreements | Out-Null; " }
         let what = match work { Work::Listen => "listen", Work::Make => "make", Work::Check => "check" };
         line += &format!("& {} {what} {}", q(&self.root.join("make.ps1").to_string_lossy()), q(&order.phrase));
         let mut add = |name: &str, value: &str| if !value.is_empty() { line += &format!(" -{name} {}", q(value)) };
@@ -147,10 +147,12 @@ impl App {
                 .stdout(fs::File::create(self.log())?).stderr(fs::File::create(self.errors())?).spawn()
         });
         let child = match child { Ok(c) => c, Err(e) => { self.say_result("That didn't work", &e.to_string()); return } };
-        *self.job.borrow_mut() = Some(Job { child, work, phrase: order.phrase });
+        let starting = if first { "Setting up (only the first time)..." } else { "Starting..." };
+        *self.job.borrow_mut() = Some(Job { child, work, phrase: order.phrase, starting, detail: String::new(), since: Instant::now() });
         self.ui.set_working(true);
         self.ui.set_progress(-1.0);
-        self.ui.set_step(if first { "Setting up (only the first time)..." } else { "Starting..." }.into());
+        self.ui.set_step(starting.into());
+        self.ui.set_detail("".into());
         self.say_result("", "");
         win::stay_awake(true);
         let weak = Rc::downgrade(self);
@@ -162,7 +164,16 @@ impl App {
     fn look(&self) {
         let done = match self.job.borrow_mut().as_mut() { Some(j) => j.child.try_wait().ok().flatten(), None => return };
         if let Some(code) = done { self.complete(code.success()); return }
-        if let Some((step, part)) = text::progress(&read(&self.log())) { self.ui.set_step(step.into()); self.ui.set_progress(part); }
+        let Some(p) = text::progress(&read(&self.log())) else { return };
+        let mut job = self.job.borrow_mut();
+        let Some(job) = job.as_mut() else { return };
+        if job.detail != p.detail { job.detail = p.detail.clone(); job.since = Instant::now() }
+        // Nothing counts up in such a step, so the time shows that it's still busy.
+        let time = job.since.elapsed().as_secs();
+        let detail = if p.now && time >= 5 { format!("{} ({}:{:02})", p.detail, time / 60, time % 60) } else { p.detail };
+        self.ui.set_step(if p.step.is_empty() { job.starting.into() } else { p.step.into() });
+        self.ui.set_detail(detail.into());
+        self.ui.set_progress(p.part);
     }
     fn end(&self) -> Option<Job> {
         self.timer.stop();

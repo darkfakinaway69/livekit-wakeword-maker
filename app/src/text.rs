@@ -32,30 +32,61 @@ pub fn quote(text: &str) -> String {
 }
 
 /// The steps of make.ps1's output, and where each one starts and ends on the bar.
-const STEPS: [(&str, &str, f32, f32); 7] = [
-    ("download", "Downloading sounds (only the first time)", 0.0, 0.15), (" tts", "Making the voices", 0.15, 0.25),
-    (" mix ", "Adding noise and rooms", 0.25, 0.30), ("train standard", "Training", 0.30, 0.95),
-    ("calibrate", "Finishing", 0.95, 0.97), ("export", "Finishing", 0.95, 0.97), (" check ", "Testing", 0.0, 1.0)];
+/// The last word: what it counts.
+const STEPS: [(&str, &str, f32, f32, &str); 8] = [
+    ("download", "Downloading sounds (only the first time)", 0.0, 0.15, "collections"), (" tts", "Making the voices", 0.15, 0.25, "clips"),
+    (" mix ", "Adding noise and rooms", 0.25, 0.30, "clips"), ("real speech", "Adding noise and rooms", 0.30, 0.30, ""),
+    ("train standard", "Training", 0.30, 0.95, "steps"),
+    ("calibrate", "Finishing", 0.95, 0.97, ""), ("export", "Finishing", 0.95, 0.97, ""), (" check ", "Testing", 0.0, 1.0, "clips")];
 
-/// What to show for the last step in the output, like "  train standard: 3000/5000". A part below 0: not known.
-pub fn progress(output: &str) -> Option<(String, f32)> {
+#[derive(Debug, Default, PartialEq)]
+pub struct Progress {
+    /// Empty: no step yet, it's still starting.
+    pub step: String,
+    /// The line below it: "3,000 of 5,000 steps", or what it's busy with.
+    pub detail: String,
+    /// How far the bar is. Below 0: not known.
+    pub part: f32,
+    /// The detail is from a "Now: " line, so nothing counts up while it's busy.
+    pub now: bool,
+}
+/// 8600 becomes 8,600.
+fn thousands(n: f32) -> String {
+    let digits = format!("{n:.0}");
+    digits.char_indices().flat_map(|(i, c)| (i > 0 && (digits.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
+}
+
+/// What to show for the last lines of the output, like "  train standard: 3000/5000" and "Now: Loading the clips".
+pub fn progress(output: &str) -> Option<Progress> {
     // maker.py says this once, and prints something else when it goes on.
     let waiting = output.lines().rfind(|l| !l.trim().is_empty()).and_then(|l| l.strip_prefix("Waiting: ")?.split_once("it needs ")?.1.split_once('.'));
-    if let Some((need, _)) = waiting { return Some((format!("Waiting for memory: {need} GB has to be free. Close games, emulators and browsers."), -1.0)) }
-    if output.contains("Trained in") { return Some(("Checking how well it works".into(), 0.97)) }
+    if let Some((need, _)) = waiting {
+        return Some(Progress { step: format!("Waiting for memory: {need} GB has to be free"), detail: "Close games, emulators and browsers.".into(), part: -1.0, now: false })
+    }
+    // From the end: the last step, and what it said it's busy with since then.
+    let mut now = None;
     let last = output.lines().rev().find_map(|l| {
+        if now.is_none() { now = l.strip_prefix("Now: ").map(|t| t.trim().to_string()) }
         let (stage, rest) = l.strip_prefix("  ")?.split_once(": ")?;
         if !stage.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ' ') { return None }
-        if rest.starts_with("...") { return Some((stage, 0.0)) }
+        let stage = format!(" {stage} ");
+        let step = STEPS.iter().find(|s| stage.contains(s.0))?;
+        if rest.starts_with("...") { return Some((step, 0.0, 0.0)) }
         let (done, all) = rest.split_once('/')?;
-        let (done, all): (f32, f32) = (done.parse().ok()?, all.trim_end().parse().ok()?);
-        Some((stage, if all > 0.0 { (done / all).min(1.0) } else { 0.0 }))
+        Some((step, done.parse::<f32>().ok()?, all.trim_end().parse::<f32>().ok()?))
     });
-    let Some((stage, part)) = last else { return output.contains("\nWaiting: ").then(|| ("Starting...".into(), -1.0)) };
-    let stage = format!(" {stage} ");
-    let (_, name, from, to) = STEPS.iter().find(|s| stage.contains(s.0))?;
-    let shown = if part > 0.0 { format!("{name}: {:.0}%", part * 100.0) } else { format!("{name}...") };
-    Some((shown, from + (to - from) * part))
+    let busy = now.is_some();
+    let Some((&(key, name, from, to, unit), done, all)) = last else {
+        return (busy || output.contains("\nWaiting: ")).then(|| Progress { detail: now.unwrap_or_default(), part: -1.0, now: busy, ..Default::default() })
+    };
+    let part = if all > 0.0 { (done / all).min(1.0) } else { 0.0 };
+    let detail = now.unwrap_or_else(|| if all > 0.0 { format!("{} of {} {unit}", thousands(done), thousands(all)) } else { String::new() });
+    if output.contains("Trained in") {      // the test after it: the steps before it are done
+        let detail = if busy || key == " check " { detail } else { String::new() };
+        return Some(Progress { step: "Checking how well it works".into(), detail, part: 0.97, now: busy })
+    }
+    let step = if part > 0.0 { format!("{name}: {:.0}%", part * 100.0) } else { format!("{name}...") };
+    Some(Progress { step, detail, part: from + (to - from) * part, now: busy })
 }
 /// The rest of the line that starts with `start`; `start` can have a number before it, like "6 samples in ".
 pub fn after<'a>(output: &'a str, start: &str) -> Option<&'a str> {
