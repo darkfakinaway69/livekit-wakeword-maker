@@ -32,7 +32,7 @@ STEP = 1280  # 80 ms
 # Found with "Hey Glados" (2026-12-25: fewer misses and far fewer mistakes than LiveKit's own settings)
 CLIPS = 2.0  # times LiveKit's number of voice clips
 IGNORE_SHARE = 0.25  # of the "must not wake it" practice goes to the phrases in --ignore, at least; LiveKit gives them only a few percent
-PRACTICE = f"2, {IGNORE_SHARE}"  # change the number when TextSampler, practice() or a voice engine changes, so old clips are not used again
+PRACTICE = f"3, {IGNORE_SHARE}"  # change the number when TextSampler, practice() or a voice engine changes, so old clips are not used again
 # Found with "Hey Jarvis" (2026-12-26: about as many heard as LiveKit's own Hey Jarvis, with 25% fewer mistakes)
 ALIKE_CLIPS = 2.0  # times that again for the clips of words that sound like it
 ALIKE_ROWS = 48  # of each training batch are such clips; LiveKit has 16 of 256
@@ -165,6 +165,8 @@ def similar(phrase: str, ways: list[str], ignore: list[str]) -> list[str]:
 
     mine = {p.lower() for p in ignore}
     found = [p for p, _ in adversarial_phrases(phrase) if p.lower() not in mine and not says_any(p, ways)]
+    same = sound_same(found, ways)
+    found = [p for p in found if p not in same]
     return sorted(found, key=lambda p: p.split()[0] != phrase.lower().split()[0])
 
 
@@ -173,6 +175,29 @@ def says_any(text: str, ways: list[str]) -> bool:
     from livekit_wakeword_bench.text import phonetic_distance
 
     return any(phonetic_distance(text, w) == 0 for w in ways)
+
+
+def sound_same(texts: list[str], ways: list[str]) -> set[str]:
+    """Which of `texts` the voices say just like a way to say the wake word. says_any doesn't know this for words that are
+    not in its dictionary: "ey" is said like "eye"."""
+    said = sounds([*texts, *ways])
+    wake = set(said[len(texts) :])
+    return {t for t, sound in zip(texts, said) if sound in wake}
+
+
+def other_ways(text: str, phrase: str, ways: list[str]) -> list[str]:
+    """A similar word of `phrase`, with the start of the other ways to say it: for "hi robot" with the way "hello robot",
+    "hi robert" gives "hello robert". Without these nearly all similar words start with "hi" and none with "hello", so it
+    learns that "hi" means don't wake up (2026-12-30: a phrase with 6 other ways scored 0.54, the other ways up to 0.9)."""
+    said, start, found = text.lower().split(), phrase.lower().split(), []
+    for way in (w.lower().split() for w in ways):
+        end = 0
+        while end < min(len(way), len(start)) and way[-1 - end] == start[-1 - end]:
+            end += 1
+        mine = start[: len(start) - end]
+        if end and way != start and said[: len(mine)] == mine:
+            found.append(" ".join(way[: len(way) - end] + said[len(mine) :]))
+    return [f for f in dict.fromkeys(found) if f]
 
 
 # --- Piper -----------------------------------------------------------------------------------------------------------
@@ -603,8 +628,9 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
             now("Choosing what the voices will say")
             super().__init__(wake_word, positive_texts, hard_negatives, *more)
             mine = set(hard_negatives)
+            same = sound_same([p for p, _ in self.adv], ways)
             keep = [i for i, (p, _) in enumerate(self.adv)
-                    if p in mine or not (skip == "all" or p.lower() in skipped or says_any(p, ways))]
+                    if p in mine or not (skip == "all" or p.lower() in skipped or p in same or says_any(p, ways))]
             self.adv, self.adv_weights = [self.adv[i] for i in keep], [self.adv_weights[i] for i in keep]
             for name in ("filler", "carrier_after", "carrier_before"):
                 setattr(self, name, [t for t in getattr(self, name) if not says_any(t, ways)])
@@ -616,6 +642,15 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
                 close = practice([p for p, _ in self.adv], ways)
                 each = rest * share / (1 - share) / sum(c for c, (p, _) in zip(close, self.adv) if p in mine)
                 self.adv_weights = [each * c if p in mine else w for c, w, (p, _) in zip(close, self.adv_weights, self.adv)]
+            # Each similar word shares its part with the same word after the other ways to start
+            more = {p: other_ways(p, wake_word, ways) for p, _ in self.adv if p not in mine}
+            every = [v for found in more.values() for v in found]
+            same = sound_same(every, ways) if every else set()
+            adv = []
+            for (p, d), w in zip(self.adv, self.adv_weights):
+                all_ways = [p] + [v for v in more.get(p, []) if v not in mine and v not in same and not says_any(v, ways)]
+                adv += [((v, d), w / len(all_ways)) for v in all_ways]
+            self.adv, self.adv_weights = [a for a, _ in adv], [w for _, w in adv]
 
     replace(generate, "TextSampler", TextSampler)
     # LiveKit uses the clips of the last time again if the words are the same, also when they were shared out in another way or have other voices
