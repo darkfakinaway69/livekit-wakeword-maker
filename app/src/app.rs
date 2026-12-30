@@ -2,7 +2,7 @@
 use crate::{text, win};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, StandardListViewItem, VecModel};
-use std::{cell::RefCell, fs, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, fs, future::Future, path::{Path, PathBuf}, process::{Child, Stdio}, rc::Rc, time::{Duration, Instant}};
 use win::Buttons;
 
 slint::include_modules!();
@@ -26,8 +26,10 @@ pub struct App {
     words: Rc<VecModel<Word>>,
     names: RefCell<Vec<String>>,
     timer: slint::Timer,
-    /// Asks the user. The test answers by itself.
-    pub ask: RefCell<Box<dyn Fn(&App, &str, &str, Buttons) -> bool>>,
+    /// A button is at work and may be asking something: the others wait.
+    busy: Cell<bool>,
+    /// The test answers the questions by itself.
+    pub ask: RefCell<Option<Box<dyn Fn(&str) -> bool>>>,
 }
 
 /// The folder with make.ps1: the one of the program, or one above it (after `cargo build`).
@@ -41,7 +43,7 @@ impl App {
         let app = Rc::new(App {
             ui: AppWindow::new()?, root, job: Default::default(), listened: Default::default(), samples: Default::default(),
             words: Default::default(), names: Default::default(), timer: Default::default(),
-            ask: RefCell::new(Box::new(|a, title, text, b| win::ask(Some(a.ui.window()), title, text, b))),
+            busy: Default::default(), ask: Default::default(),
         });
         let ui = &app.ui;
         ui.set_words(ModelRc::from(app.words.clone()));
@@ -61,27 +63,37 @@ impl App {
         on!(on_level_changed, |a| if a.ui.get_level() == 4 && a.ui.get_custom().is_empty() { a.ui.set_custom("0.6".into()) });
         on!(on_tick_all, |a, on| for i in 0..a.words.row_count() { let w = a.words.row_data(i).unwrap(); a.words.set_row_data(i, Word { on, ..w }) });
         on!(on_play, |a, i| if let Some(wav) = a.samples.borrow().get(i as usize) { win::play(wav) });
-        on!(on_listen, |a| a.start(Work::Listen, a.boxes(), None));
-        on!(on_make, |a| a.start(Work::Make, a.boxes(), None));
+        on!(on_listen, |a| a.press(|a| async move { a.start(Work::Listen, a.boxes(), None).await }));
+        on!(on_make, |a| a.press(|a| async move { a.start(Work::Make, a.boxes(), None).await }));
         on!(on_stop, |a| a.stop());
         on!(on_file_changed, |a| a.show_stats());
         on!(on_show_file, |a| if let Some(n) = a.file() { win::show_in_folder(&a.model(&n)) });
-        on!(on_test, |a| a.test());
+        on!(on_test, |a| a.press(|a| async move { a.test().await }));
         let weak = Rc::downgrade(&app);
         ui.window().on_close_requested(move || {
             let Some(a) = weak.upgrade() else { return slint::CloseRequestResponse::HideWindow };
-            if a.job.borrow().is_some() {
-                if !a.asks("Wake Word Maker", "It's still working. Stop it?", Buttons::YesNo) { return slint::CloseRequestResponse::KeepWindowShown }
-                a.stop();
-            }
-            slint::CloseRequestResponse::HideWindow
+            if a.busy.get() { return slint::CloseRequestResponse::KeepWindowShown }
+            if a.job.borrow().is_none() { return slint::CloseRequestResponse::HideWindow }
+            a.press(|a| async move {
+                if a.asks("Wake Word Maker", "It's still working. Stop it?", Buttons::YesNo).await { a.stop(); let _ = a.ui.hide(); }
+            });
+            slint::CloseRequestResponse::KeepWindowShown
         });
         app.update_files(None);
         Ok(app)
     }
     pub fn run(self: Rc<Self>) -> Result<(), slint::PlatformError> { self.ui.run() }
 
-    fn asks(&self, title: &str, text: &str, buttons: Buttons) -> bool { (self.ask.borrow())(self, title, text, buttons) }
+    /// Does what a button is for, which can wait for an answer. One at a time.
+    fn press<F: Future<Output = ()> + 'static>(self: &Rc<Self>, work: impl FnOnce(Rc<Self>) -> F) {
+        if self.busy.replace(true) { return }
+        let (a, work) = (self.clone(), work(self.clone()));
+        if slint::spawn_local(async move { work.await; a.busy.set(false) }).is_err() { self.busy.set(false) }
+    }
+    async fn asks(&self, title: &str, text: &str, buttons: Buttons) -> bool {
+        let answer = self.ask.borrow().as_ref().map(|ask| ask(text));
+        match answer { Some(yes) => yes, None => win::ask_beside(self.ui.window(), title, text, buttons).await }
+    }
     fn model(&self, name: &str) -> PathBuf { self.root.join("models").join(format!("{name}.onnx")) }
     fn voices(&self) -> String {
         let all = [("Piper", self.ui.get_piper()), ("Kokoro", self.ui.get_kokoro()), ("Chatterbox", self.ui.get_chatterbox())];
@@ -109,7 +121,7 @@ impl App {
     /// What Listen made belongs to one phrase: it hides while another one is typed.
     fn show_listened(&self) { self.ui.set_listened(self.is_listened(&text::clean(&self.ui.get_phrase()))) }
 
-    fn start(self: &Rc<Self>, work: Work, order: Order, model: Option<&str>) {
+    async fn start(self: &Rc<Self>, work: Work, order: Order, model: Option<&str>) {
         if self.job.borrow().is_some() { return }
         if !text::has_letter(&order.phrase) { self.say_result("Type your wake word first", ""); self.ui.invoke_focus_phrase(); return }
         let level = LEVELS.get(self.ui.get_level() as usize).copied().or_else(|| text::level(&self.ui.get_custom()));
@@ -119,12 +131,12 @@ impl App {
             return;
         }
         let first = !self.root.join(".venv/Scripts/python.exe").exists();
-        if first && !self.asks("One-time setup", "The first time, this downloads the free tools it needs (several GB) into this folder, and installs uv, a small free program, if you don't have it.\n\nContinue?", Buttons::OkCancel) { return }
+        if first && !self.asks("One-time setup", "The first time, this downloads the free tools it needs (several GB) into this folder, and installs uv, a small free program, if you don't have it.\n\nContinue?", Buttons::OkCancel).await { return }
         if work != Work::Check && self.ui.get_chatterbox() && !self.root.join(".venv-chatterbox/ready.txt").exists()
-            && !self.asks("Chatterbox voices", "Chatterbox needs a one-time download of about 10 GB. It goes into this folder and your user folder.\n\nContinue? To do without it, press Cancel and turn it off.", Buttons::OkCancel) { return }
+            && !self.asks("Chatterbox voices", "Chatterbox needs a one-time download of about 10 GB. It goes into this folder and your user folder.\n\nContinue? To do without it, press Cancel and turn it off.", Buttons::OkCancel).await { return }
         if work == Work::Make {
-            if !win::has("nvidia-smi.exe") && !self.asks("This will be slow", "This PC has no NVIDIA graphics card, so it would take many hours.\n\nMake it here anyway?", Buttons::YesNo) { return }
-            if self.model(&text::file_name(&order.phrase)).exists() && !self.asks("Wake Word Maker", &format!("You already made \"{}\". Replace it?", order.phrase), Buttons::YesNo) { return }
+            if !win::has("nvidia-smi.exe") && !self.asks("This will be slow", "This PC has no NVIDIA graphics card, so it would take many hours.\n\nMake it here anyway?", Buttons::YesNo).await { return }
+            if self.model(&text::file_name(&order.phrase)).exists() && !self.asks("Wake Word Maker", &format!("You already made \"{}\". Replace it?", order.phrase), Buttons::YesNo).await { return }
         }
         // One command line for a hidden PowerShell: uv if it's missing, then make.ps1.
         let q = text::quote;
@@ -264,7 +276,7 @@ impl App {
         }
         self.ui.set_stats(format!("{text}\nTested on {} with computer voices it never heard.", s("tested")).into());
     }
-    fn test(self: &Rc<Self>) {
+    async fn test(self: &Rc<Self>) {
         let Some(name) = self.file() else { return };
         if !self.model(&name).exists() { return self.update_files(None) }
         let r = self.results(&name);
@@ -275,8 +287,8 @@ impl App {
             order = self.boxes();
             if !text::has_letter(&order.phrase) { order = Order { phrase: text::clean(&name.replace('_', " ")), ..Default::default() } }
             let ways = if order.say.is_empty() { &order.phrase } else { &order.say };
-            if !self.asks("Test it", &format!("Which words wake up \"{name}\"? It will be tested with:\n\n{ways}\n\nNot right? Press Cancel, type them on the Make page, then test again."), Buttons::OkCancel) { return }
+            if !self.asks("Test it", &format!("Which words wake up \"{name}\"? It will be tested with:\n\n{ways}\n\nNot right? Press Cancel, type them on the Make page, then test again."), Buttons::OkCancel).await { return }
         }
-        self.start(Work::Check, order, Some(&name));
+        self.start(Work::Check, order, Some(&name)).await;
     }
 }

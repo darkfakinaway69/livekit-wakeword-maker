@@ -49,19 +49,46 @@ impl Test {
     }
 }
 async fn wait(ms: u64) { let (tx, rx) = std::sync::mpsc::channel(); slint::Timer::single_shot(Duration::from_millis(ms), move || { let _ = tx.send(()); }); std::future::poll_fn(move |cx| if rx.try_recv().is_ok() { std::task::Poll::Ready(()) } else { let w = cx.waker().clone(); slint::Timer::single_shot(Duration::from_millis(20), move || w.wake()); std::task::Poll::Pending }).await }
-async fn finish(t: &Test) { let from = Instant::now(); while t.app.ui.get_working() { assert!(from.elapsed().as_secs() < 30, "it never ended"); wait(100).await } wait(100).await }
+async fn finish(t: &Test) { wait(100).await; let from = Instant::now(); while t.app.ui.get_working() { assert!(from.elapsed().as_secs() < 30, "it never ended"); wait(100).await } wait(100).await }
+
+/// Waits for this program's own Windows box, answers it and says what was seen. A box that never shows up locks the window.
+fn answer(id: i32) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let class: Vec<u16> = "#32770\0".encode_utf16().collect();
+        let null = std::ptr::null_mut();
+        let from = Instant::now();
+        let (mut found, mut seen) = (false, false);
+        while from.elapsed().as_secs() < 5 && !seen {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut h = null;
+            loop {
+                h = unsafe { FindWindowExW(null, h, class.as_ptr(), std::ptr::null()) };
+                if h.is_null() { break }
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(h, &mut pid) };
+                if pid != std::process::id() { continue }
+                found = true;
+                seen = unsafe { IsWindowVisible(h) } != 0;
+                if seen || from.elapsed().as_secs() >= 4 { unsafe { PostMessageW(h, WM_COMMAND, id as usize, 0) }; break }
+            }
+            if found && from.elapsed().as_secs() >= 4 { break }
+        }
+        format!("found {found}, visible {seen}")
+    })
+}
 
 async fn steps(t: Test) {
     let ui = &t.app.ui;
     wait(300).await;
     t.shot("1start");
     check("no files yet", ui.get_files().row_count().to_string(), "0");
-    ui.invoke_make();
+    ui.invoke_make(); wait(100).await;
     check("asks for a phrase", ui.get_result_title(), "Type your wake word first");
     for c in "Hey  robot!".chars() { t.key(c) }          // the box has the focus
     check("typing", ui.get_phrase(), "Hey  robot!");
     ui.set_phrase("hey robot".into()); ui.set_more("robot, okay robot".into()); ui.set_ignore("hey roger, hey robin".into());
-    ui.invoke_listen();
+    ui.invoke_listen(); wait(100).await;
     check("working", ui.get_working().to_string(), "true");
     finish(&t).await;
     check("listen", t.call(), "listen|hey robot|say=hey robot, robot, okay robot|ignore=hey roger, hey robin|skip=|voices=Piper, Kokoro, Chatterbox|level=|model=|False");
@@ -84,7 +111,7 @@ async fn steps(t: Test) {
     check("and back", ui.get_listened().to_string(), "true");
     ui.set_phrase("hey robot".into()); ui.invoke_listen(); finish(&t).await;
     check("listen again keeps the tick and the spelling", format!("{} {} {}", on(0), on(1), ui.get_say()), "true false hey roe bot");
-    ui.set_level(4); ui.invoke_level_changed(); ui.set_custom("5".into()); ui.invoke_make();
+    ui.set_level(4); ui.invoke_level_changed(); ui.set_custom("5".into()); ui.invoke_make(); wait(100).await;
     check("own value too high", ui.get_result_title(), "Check your own value");
     ui.set_custom("0,55".into());
     ui.set_chatterbox(false); ui.invoke_voices_changed();
@@ -131,6 +158,34 @@ async fn steps(t: Test) {
     check("odd characters", t.call().split('|').nth(1).unwrap_or(""), "it's hey-day \u{e9} x");
     let again = app::App::open(t.root.clone()).unwrap();
     check("the voices are kept", format!("{} {} {}", again.ui.get_piper(), again.ui.get_kokoro(), again.ui.get_chatterbox()), "true true false");
+    // The real box, not the stand-in: it has to show up while its window is open.
+    again.ui.window().set_position(slint::LogicalPosition::new(-4000.0, 0.0));
+    again.ui.show().unwrap(); wait(500).await;
+    again.ui.set_phrase("hey robot".into());
+    let _ = fs::remove_file(t.root.join("call.txt"));
+    let no = answer(windows_sys::Win32::UI::WindowsAndMessaging::IDNO);
+    again.ui.invoke_make();
+    while !no.is_finished() { wait(100).await }
+    check("the real box shows up", no.join().unwrap(), "found true, visible true");
+    wait(300).await;
+    check("No leaves the file alone", format!("{}{}", again.ui.get_working(), t.call()), "false");
+    let yes = answer(windows_sys::Win32::UI::WindowsAndMessaging::IDYES);
+    again.ui.invoke_make(); again.ui.invoke_make();        // a second press while it asks does nothing
+    while !yes.is_finished() { wait(100).await }
+    check("the box shows up again", yes.join().unwrap(), "found true, visible true");
+    wait(300).await;
+    check("Yes starts it", again.ui.get_working().to_string(), "true");
+    while again.ui.get_working() { wait(100).await }
+    // Closing the window while it works.
+    again.ui.set_phrase("hey slow".into()); again.ui.invoke_listen(); wait(1000).await;
+    for (id, open) in [(windows_sys::Win32::UI::WindowsAndMessaging::IDNO, true), (windows_sys::Win32::UI::WindowsAndMessaging::IDYES, false)] {
+        let close = answer(id);
+        again.ui.window().dispatch_event(WindowEvent::CloseRequested);
+        while !close.is_finished() { wait(100).await }
+        check("closing asks", close.join().unwrap(), "found true, visible true");
+        wait(1500).await;
+        check("and does what was answered", format!("{} {}", again.ui.window().is_visible(), again.ui.get_working()), &format!("{open} {open}"));
+    }
     ui.set_phrase("hey robot".into()); ui.invoke_listen(); finish(&t).await;
     ui.window().set_size(slint::LogicalSize::new(760.0, 440.0)); wait(300).await; t.shot("5small");
     ui.window().set_size(slint::LogicalSize::new(840.0, 560.0)); ui.global::<app::Palette>().set_color_scheme(slint::language::ColorScheme::Dark); wait(300).await; t.shot("6dark");
@@ -164,7 +219,7 @@ fn main() {
     let app = app::App::open(root.clone()).unwrap();
     let asked = Rc::new(RefCell::new(vec![]));
     let keep = asked.clone();
-    *app.ask.borrow_mut() = Box::new(move |_, _, text, _| { keep.borrow_mut().push(text.to_string()); true });
+    *app.ask.borrow_mut() = Some(Box::new(move |text| { keep.borrow_mut().push(text.to_string()); true }));
     app.ui.window().set_position(slint::LogicalPosition::new(-4000.0, 0.0));
     app.ui.show().unwrap();
     slint::spawn_local(steps(Test { app, root, asked })).unwrap();
