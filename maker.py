@@ -200,6 +200,68 @@ def other_ways(text: str, phrase: str, ways: list[str]) -> list[str]:
     return [f for f in dict.fromkeys(found) if f]
 
 
+PAUSE_WINDOW = 61440  # --pauses: the training looks at 3.84 seconds instead of 2.56; a word said slowly takes longer than that
+PAUSED_MAX = 3.1  # seconds: that, less the up to 0.6 after the word. A start that falls out would teach it that the end is enough
+
+
+def longer_window() -> None:
+    from livekit.wakeword_train import loop
+
+    replace(loop, "W", PAUSE_WINDOW)
+
+
+def with_pauses(text: str) -> list[str]:
+    """The same words said slowly, for --pauses: a pause after the first word, or after every word. Every word on its own
+    twice, as that is what it misses most."""
+    said = text.split()
+    if len(said) < 2:
+        return []
+    first, each = f"{said[0]}. {' '.join(said[1:])}", ". ".join(said)
+    return [first] if first == each else [first, each, each + "!"]
+
+
+def plain(text: str) -> str:
+    """To find a text of with_pauses again after LiveKit changed its capitals or its end."""
+    return text.lower().strip(" .,!?")
+
+
+def only_speech(audio, rate: int):  # type: ignore[no-untyped-def]
+    """Without the quiet before and after it, and with soft ends, so nothing clicks where clips meet."""
+    import numpy as np
+
+    step = rate // 100
+    loud = np.sqrt((audio[: len(audio) // step * step].reshape(-1, step) ** 2).mean(1))
+    quiet = min(max(0.03, 2.5 * np.percentile(loud, 10) / loud.max()), 0.12)  # some voices breathe in their pauses
+    on = np.where(loud > quiet * loud.max())[0]
+    cut = audio[max(0, on[0] - 6) * step : (on[-1] + 5) * step].copy()
+    fade = min(step, len(cut) // 2)
+    cut[:fade] *= np.linspace(0, 1, fade)
+    cut[-fade:] *= np.linspace(1, 0, fade)
+    return cut
+
+
+def say_slowly(voice: str, text: str, speed: float, rate: int, seed: str = ""):  # type: ignore[no-untyped-def]
+    """A text of with_pauses: every part said on its own, with pauses of 0.05 to 0.6 seconds between them, about the same
+    in one clip. At a full stop alone, many voices hardly pause. PAUSED_MAX at most."""
+    import numpy as np
+
+    parts = plain(text).split(". ")
+    r = np.random.default_rng(int(hashlib.sha1(seed.encode()).hexdigest()[:8], 16))
+    for _ in range(3):
+        said = [only_speech(say(voice, p[:1].upper() + p[1:] + ".", speed, rate, seed=f"{seed}{i}"), rate) for i, p in enumerate(parts)]
+        speech = sum(map(len, said)) / rate
+        if speech <= PAUSED_MAX - 0.05 * len(parts):
+            break
+        speed *= min(1.5, 1.1 * speech / PAUSED_MAX)  # a slow speaker: once more, faster
+    pause = min(r.uniform(0.05, 0.6), max(0.03, (PAUSED_MAX - speech) / (len(parts) - 1) / 1.25))
+    # as loud as each other, more or less
+    top = [float(np.abs(a).max()) or 1.0 for a in said]
+    out = []
+    for i, a in enumerate(said):
+        out += [a / top[i] * 0.5 * r.uniform(0.7, 1), np.zeros(int(pause * r.uniform(0.75, 1.25) * rate), np.float32)]
+    return np.concatenate(out[:-1]).astype(np.float32)
+
+
 # --- Piper -----------------------------------------------------------------------------------------------------------
 
 
@@ -530,9 +592,9 @@ def engines(text: str) -> list[str]:
     return [e for e in ENGINES if e in picked] or ENGINES
 
 
-def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -> None:
+def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "", pauses: bool = False) -> None:
     """Swaps LiveKit's paid voices for free ones. `ways`: how the voices read the phrase. `use`: which engines.
-    `skip`: which of the similar words that were found it doesn't practise with, or "all"."""
+    `skip`: which of the similar words that were found it doesn't practise with, or "all". `pauses`: also practise it said slowly."""
     from importlib import import_module
 
     import numpy as np
@@ -569,15 +631,23 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
             ]
         return voices
 
+    slow = {plain(v) for w in ways for v in with_pauses(w)} if pauses else set()  # the texts that get pauses
+
     class Synthesizer(tts.Synthesizer):
+        def cache_path(self, req):  # type: ignore[no-untyped-def]
+            path = super().cache_path(req)  # the slow clip of a text is not its clip without --pauses
+            return path.with_stem(path.stem + "-slow2") if plain(req.text) in slow else path
+
         async def synthesize(self, req, load=True):  # type: ignore[no-untyped-def]
+            paused = plain(req.text) in slow
             path = self.cache_path(req)
             if path.exists():
                 return sf.read(path, dtype="float32")[0] if load else np.zeros(0, np.float32)
 
             def make():  # type: ignore[no-untyped-def]
                 for more in range(3):  # a clip without sound would teach it nothing
-                    audio = say(req.voice, req.text, req.speed, self.sample_rate, seed=req.key() + "+" * more)
+                    one = say_slowly if paused and not req.voice.startswith("chatterbox:") else say
+                    audio = one(req.voice, req.text, req.speed, self.sample_rate, seed=req.key() + "+" * more)
                     if len(audio) > 0.15 * self.sample_rate and np.isfinite(audio).all() and np.abs(audio).max() > 1e-3:
                         break
                 else:
@@ -650,6 +720,10 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
             for (p, d), w in zip(self.adv, self.adv_weights):
                 all_ways = [p] + [v for v in more.get(p, []) if v not in mine and v not in same and not says_any(v, ways)]
                 adv += [((v, d), w / len(all_ways)) for v in all_ways]
+            if pauses:  # as often as the wake word itself, so a pause never says which of the two it is
+                adv = [((v, d), w * part) for (p, d), w in adv for v, part in
+                       [(p, 1 - len(with_pauses(p)) / 8)] + [(v, 1 / 8) for v in with_pauses(p)]]
+                slow.update(plain(v) for (p, _), _ in adv for v in [p] if ". " in p)
             self.adv, self.adv_weights = [a for a, _ in adv], [w for _, w in adv]
 
     replace(generate, "TextSampler", TextSampler)
@@ -657,6 +731,8 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
     stale, clips, recipe = pipeline._stale, pipeline._generate, f"{PRACTICE}, {'+'.join(use)}"
     if skip:
         recipe += f", without {', '.join(sorted(skipped))}"
+    if pauses:
+        recipe += ", with pauses 2"
 
     def _stale(out, *more):  # type: ignore[no-untyped-def]
         made = out / "practice.txt"
@@ -678,6 +754,9 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
     for name in ("n_adv", "workers"):
         if not hasattr(loop.TrainConfig, name):
             replace(loop.TrainConfig, name, None)  # stops, and says so
+    if pauses:
+        longer_window()
+        os.environ["WAKEWORD_LONGER"] = "1"  # for the helper that prepares the clips: it is a new process, see the end of this file
     train = loop.train
 
     def _train(det, data, cfg, **more):  # type: ignore[no-untyped-def]
@@ -690,7 +769,8 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "") -
 
     replace(loop, "train", _train)
     # all ways take turns ("Hey Robot", "Robot", "Hey Robot!", "Robot!"...), so the few samples of `listen` have each of them
-    texts = [t for turn in zip_longest(*map(positive_texts, ways)) for t in turn if t]
+    forms = [positive_texts(w) + (with_pauses(w) if pauses else []) for w in ways]
+    texts = [t for turn in zip_longest(*forms) for t in turn if t]
     replace(pipeline, "_positive_texts", lambda config, steered: texts)
     for key in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"):
         os.environ[key] = "not-used"
@@ -808,11 +888,11 @@ def save_results(a: argparse.Namespace, results: dict[str, dict[str, list[int]]]
     path = Path(a.model).with_suffix(".json")
     data = {"phrase": a.phrase, "say": a.say, "ignore": a.ignore}
     if a.command == "make":
-        data |= {"sensitivity": a.sensitivity, "voices": ", ".join(engines(a.voices))} | ({"skip": a.skip} if a.skip else {})
+        data |= {"sensitivity": a.sensitivity, "voices": ", ".join(engines(a.voices)), "clips": a.clips, "pauses": a.pauses} | ({"skip": a.skip} if a.skip else {})
     else:  # a check doesn't know how the model was made, but an earlier make wrote it down
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
-            data |= {k: old[k] for k in ("sensitivity", "voices", "skip") if k in old}
+            data |= {k: old[k] for k in ("sensitivity", "voices", "clips", "pauses", "skip") if k in old}
         except (OSError, ValueError, TypeError):
             pass
     if results:
@@ -875,6 +955,7 @@ def main() -> None:
     p.add_argument("--ignore", default="", help='phrases that must not wake it, commas between, e.g. "hey rabbit, robert"')
     p.add_argument("--skip", default="", help='similar words it found by itself (listen shows them) that it should not practise with, commas between; or all')
     p.add_argument("--voices", default="", help=f"which voices to train with, commas between; all if left out: {', '.join(ENGINES)}")
+    p.add_argument("--pauses", action="store_true", help="also practise the phrase said slowly, with pauses between the words")
     p.add_argument("--clips", type=float, default=CLIPS, help="more (3) or fewer (1) voice clips")
     p.add_argument("--sensitivity", type=float, default=SENSITIVITY, help="0.5 = LiveKit's own; lower wakes up more easily")
     p.add_argument("--steps", type=int, default=5000, help="training steps")
@@ -891,7 +972,7 @@ def main() -> None:
         p.error("check needs --model")
     now("Loading LiveKit's trainer")
     try:
-        use_free_voices(spellings(a), engines(a.voices), a.skip)
+        use_free_voices(spellings(a), engines(a.voices), a.skip, a.pauses)
         {"listen": listen, "make": make, "check": check}[a.command](a)
     except RuntimeError as e:  # LiveKit's own messages say what to fix
         sys.exit(f"\nStopped: {e}")
@@ -901,3 +982,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+elif __name__ == "__mp_main__" and os.environ.get("WAKEWORD_LONGER"):
+    longer_window()

@@ -23,7 +23,8 @@ A wake word takes about 50 minutes on an RTX 3060. The first run also downloads 
 3. Open **Wake Word Maker.exe** and type your phrase. If Windows warns about it (it isn't signed), choose **More info → Run anyway**.
 4. Press **Listen first**, then the numbers to hear it. Sounds wrong? Spell it the way it sounds.
 5. Fill in **Don't wake up for** with names that sound like it, and untick similar words you don't want in the list.
-6. Press **Make it**. Your wake word is in the `models` folder, and **My wake words** shows how it did.
+6. Do people say it slowly, or does it have letters, like "hey B Y D"? Turn on **Also learn it said slowly, with pauses**. It then also learns "hey ... B ... Y ... D". Many ways to say it? Pick more **Voice clips**. Both take longer.
+7. Press **Make it**. Your wake word is in the `models` folder, and **My wake words** shows how it did.
 
 **Tip:** similar names make the biggest difference. For "hey jarvis" that's "hey travis, hey charles, hey james". Still wakes up by mistake? Add those words and make it again. Always try it with your own voice.
 
@@ -50,7 +51,8 @@ powershell -ExecutionPolicy Bypass -File make.ps1 check "hey robot" -Model model
 | `-Ignore "rabbit, robert"` | Words that shouldn't wake it. |
 | `-Skip "hey rabbit"` | Similar words from `listen` that it shouldn't learn to ignore. `-Skip all` leaves out all of them. |
 | `-Sensitivity 0.6` | Lower wakes up more easily, higher less. |
-| `-Clips 3` | More voice clips. |
+| `-Clips 3` | More voice clips: 2 is normal (8,600). |
+| `-Pauses` | Also learns it said slowly, with pauses ("hey... robot"). |
 | `-Voices "piper, kokoro"` | Only some of the voices. |
 
 To build the window yourself, install [Rust](https://rustup.rs), run `cargo build --release` in the `app` folder, and put the `.exe` next to `make.ps1`.

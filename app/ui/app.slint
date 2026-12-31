@@ -62,7 +62,7 @@ export component AppWindow inherits Window {
     preferred-width: 840px;
     preferred-height: 560px;
     min-width: 760px;
-    min-height: 440px;
+    min-height: 480px;
 
     in-out property <int> page;
     in-out property <string> phrase <=> phrase-box.text;
@@ -74,6 +74,8 @@ export component AppWindow inherits Window {
     in-out property <bool> piper;
     in-out property <bool> kokoro;
     in-out property <bool> chatterbox;
+    in-out property <int> clips: 1;      // how many voice clips: see CLIPS in app.rs
+    in-out property <bool> slow;         // also learns it said slowly
     in property <int> samples;           // how many voices Listen made
     in property <bool> listened;         // what Listen made is for the phrase that's in the box
     in property <[Word]> words;
@@ -94,6 +96,7 @@ export component AppWindow inherits Window {
 
     callback phrase-edited;
     callback voices-changed;
+    callback clips-changed;
     callback level-changed;
     callback tick-all(bool);
     callback play(int);
@@ -169,8 +172,30 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                clips-card := Card {
+                    x: self.width + 12px; width: (parent.width - 12px) / 2;
+                    y: parent.height - self.height; height: clips-form.preferred-height;
+                    clips-form := VerticalLayout {
+                        width: parent.width;
+                        padding: 20px; padding-top: 12px; padding-bottom: 12px; spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Title { text: "Voice clips"; vertical-alignment: center; }
+                            ComboBox {
+                                horizontal-stretch: 1; enabled: !root.working; accessible-label: "Voice clips";
+                                model: ["Fewer (4,300)", "Normal (8,600, recommended)", "More (12,900)", "Most (17,200)"];
+                                current-index <=> root.clips;
+                                selected => { root.clips-changed(); }
+                            }
+                        }
+                        Hint { text: ["Quicker, for a first try.", "Good for one or two ways to say it.", "For many ways to say it. Takes longer.", "Takes much longer, and each step up helps less."][root.clips]; }
+                        CheckBox { text: "Also learn it said slowly, with pauses"; checked <=> root.slow; enabled: !root.working; toggled => { root.clips-changed(); } }
+                        Hint { text: "Pauses between the words count too, like \"hey ... robot\". Best for letters, like \"hey B Y D\". Takes longer."; }
+                    }
+                }
                 Card {
                     x: self.width + 12px; width: (parent.width - 12px) / 2;
+                    y: 0; height: parent.height - clips-card.height - 12px;
                     VerticalLayout {
                         padding: 20px; padding-top: 16px; padding-bottom: 12px; spacing: 6px;
                         Title { text: "Don't wake up for"; }

@@ -4,13 +4,14 @@
 #   .\make.ps1 check  "hey robot" -Model models\hey_robot.onnx    only the check
 # -Voices "piper, kokoro" trains with only those voices. All: piper, kokoro, chatterbox (chatterbox has its own .venv-chatterbox).
 # listen also shows the similar words it learns to ignore. -Skip "hey rabbit, hey robert" leaves some out, -Skip all leaves out all.
+# -Pauses also practises the phrase said slowly, with pauses between the words ("hey... robot").
 # Every run first updates to LiveKit's newest trainer. -NoUpdate skips that; -Version 2.2.0 uses that version.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory, Position = 0)][ValidateSet("listen", "make", "check")][string]$Command,
     [Parameter(Mandatory, Position = 1)][string]$Phrase,
     [string]$Say = "", [string]$Ignore = "", [string]$Skip = "", [string]$Voices = "", [double]$Clips = 2, [double]$Sensitivity = 0.6, [int]$Steps = 5000, [string]$Model = "",
-    [switch]$NoUpdate, [string]$Version = ""
+    [switch]$Pauses, [switch]$NoUpdate, [string]$Version = ""
 )
 $ErrorActionPreference = "Stop"
 if ($Model) { $Model = (Resolve-Path $Model).Path }
@@ -74,5 +75,6 @@ if ($Command -ne "check" -and (-not $Voices -or $Voices -match "chatterbox") -an
     Set-Content ".venv-chatterbox\ready.txt" "0.1.7" -Encoding ascii
 }
 $more = @("--say=$Say", "--voices=$Voices", "--ignore=$Ignore", "--skip=$Skip", "--clips=$($Clips.ToString([cultureinfo]::InvariantCulture))", "--sensitivity=$($Sensitivity.ToString([cultureinfo]::InvariantCulture))", "--steps=$Steps", "--model=$Model")
+if ($Pauses) { $more += "--pauses" }
 & $python maker.py $Command $Phrase @more
 exit $LASTEXITCODE

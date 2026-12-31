@@ -51,7 +51,7 @@ pub struct Progress {
     pub now: bool,
 }
 /// 8600 becomes 8,600.
-fn thousands(n: f32) -> String {
+pub fn thousands(n: f32) -> String {
     let digits = format!("{n:.0}");
     digits.char_indices().flat_map(|(i, c)| (i > 0 && (digits.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
 }

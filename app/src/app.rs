@@ -15,6 +15,7 @@ struct Order { phrase: String, say: String, ignore: String, skip: String }
 struct Job { child: Child, work: Work, phrase: String, starting: &'static str, detail: String, since: Instant }
 
 const LEVELS: [f64; 4] = [0.4, 0.5, 0.6, 0.7];
+const CLIPS: [&str; 4] = ["1", "2", "3", "4"];       // times 4,300
 const LEVEL_NAMES: [&str; 4] = ["very easily", "easily", "balanced", "strictly"];
 
 pub struct App {
@@ -53,6 +54,11 @@ impl App {
         ui.set_piper(on("Piper"));
         ui.set_kokoro(on("Kokoro"));
         ui.set_chatterbox(on("Chatterbox"));
+        // So are the number of clips and slow speech, like "3, slow".
+        let kept = read(&app.root.join("data/clips.txt"));
+        let mut kept = kept.trim().split(", ");
+        if let Some(i) = kept.next().and_then(|n| CLIPS.iter().position(|c| *c == n)) { ui.set_clips(i as i32) }
+        ui.set_slow(kept.next() == Some("slow"));
 
         macro_rules! on { ($set:ident, |$a:ident $(, $x:ident)*| $do:expr) => {{
             let weak = Rc::downgrade(&app);
@@ -60,6 +66,7 @@ impl App {
         }} }
         on!(on_phrase_edited, |a| a.show_listened());
         on!(on_voices_changed, |a| { let _ = fs::create_dir_all(a.root.join("data")); let _ = fs::write(a.root.join("data/voices.txt"), a.voices()); });
+        on!(on_clips_changed, |a| { let _ = fs::create_dir_all(a.root.join("data")); let _ = fs::write(a.root.join("data/clips.txt"), format!("{}{}", a.clips(), if a.ui.get_slow() { ", slow" } else { "" })); });
         on!(on_level_changed, |a| if a.ui.get_level() == 4 && a.ui.get_custom().is_empty() { a.ui.set_custom("0.6".into()) });
         on!(on_tick_all, |a, on| for i in 0..a.words.row_count() { let w = a.words.row_data(i).unwrap(); a.words.set_row_data(i, Word { on, ..w }) });
         on!(on_play, |a, i| if let Some(wav) = a.samples.borrow().get(i as usize) { win::play(wav) });
@@ -99,6 +106,7 @@ impl App {
         let all = [("Piper", self.ui.get_piper()), ("Kokoro", self.ui.get_kokoro()), ("Chatterbox", self.ui.get_chatterbox())];
         all.iter().filter(|v| v.1).map(|v| v.0).collect::<Vec<_>>().join(", ")
     }
+    fn clips(&self) -> &'static str { CLIPS.get(self.ui.get_clips() as usize).copied().unwrap_or("2") }
     fn say_result(&self, title: &str, text: &str) { self.ui.set_result_title(title.into()); self.ui.set_result_text(text.into()); }
 
     /// What is in the boxes: the phrase, how the voices say it, and what to ignore.
@@ -150,8 +158,9 @@ impl App {
         add("Ignore", &order.ignore);
         if work == Work::Make { add("Skip", &order.skip) }      // Listen shows all of them
         if work != Work::Check { add("Voices", &self.voices()) }
-        if work == Work::Make { add("Sensitivity", &level.unwrap_or(0.6).to_string()) }
+        if work == Work::Make { add("Sensitivity", &level.unwrap_or(0.6).to_string()); add("Clips", self.clips()) }
         if let Some(m) = model { add("Model", &self.model(m).to_string_lossy()); line += " -NoUpdate" }
+        if work == Work::Make && self.ui.get_slow() { line += " -Pauses" }
         line += "; exit $LASTEXITCODE";
         let child = fs::create_dir_all(self.root.join("data")).and_then(|_| {
             win::hidden("powershell.exe").args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &line])
@@ -273,6 +282,9 @@ impl App {
         if !s("voices").is_empty() {
             let voices: Vec<String> = s("voices").split(", ").map(|v| v[..1].to_uppercase() + &v[1..]).collect();
             text += &format!("\nVoices: {}", voices.join(", "));
+        }
+        if let Some(n) = r["clips"].as_f64() {
+            text += &format!("\nVoice clips: {}{}", text::thousands((n * 4300.0).round() as f32), if r["pauses"] == true { ", also said slowly" } else { "" });
         }
         self.ui.set_stats(format!("{text}\nTested on {} with computer voices it never heard.", s("tested")).into());
     }

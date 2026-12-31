@@ -11,8 +11,8 @@ mod win;
 use slint::{ComponentHandle, Model, platform::{PointerEventButton, WindowEvent}};
 use std::{cell::RefCell, fs, path::Path, rc::Rc, time::{Duration, Instant}};
 
-const MAKE: &str = r#"param([Parameter(Position=0)]$Command,[Parameter(Position=1)]$Phrase,$Say="",$Ignore="",$Skip="",$Voices="",$Sensitivity="",$Model="",[switch]$NoUpdate)
-Set-Content -Encoding utf8 "$PSScriptRoot\call.txt" "$Command|$Phrase|say=$Say|ignore=$Ignore|skip=$Skip|voices=$Voices|level=$Sensitivity|model=$(if($Model){Split-Path $Model -Leaf})|$NoUpdate"
+const MAKE: &str = r#"param([Parameter(Position=0)]$Command,[Parameter(Position=1)]$Phrase,$Say="",$Ignore="",$Skip="",$Voices="",$Sensitivity="",$Clips="",[switch]$Pauses,$Model="",[switch]$NoUpdate)
+Set-Content -Encoding utf8 "$PSScriptRoot\call.txt" "$Command|$Phrase|say=$Say|ignore=$Ignore|skip=$Skip|voices=$Voices|level=$Sensitivity|clips=$Clips$(if($Pauses){" slow"})|model=$(if($Model){Split-Path $Model -Leaf})|$NoUpdate"
 if ($Phrase -eq "break it") { Write-Host "error: This is a test error."; exit 1 }
 if ($Phrase -eq "hey slow") { Start-Sleep 60 }
 if ($Phrase -eq "hey wait") { Write-Host "Training on: a card"; Write-Host "Waiting: only 1.2 GB of memory is free and it needs 11. Close other programs (games, emulators, browsers)."; Start-Sleep 3; Write-Host "Now: Starting Chatterbox"; Start-Sleep 60 }
@@ -20,7 +20,7 @@ if ($Command -eq "listen") { Write-Host "6 samples in $PSScriptRoot\data\it's a 
 if ($Command -eq "make") { Write-Host "  train standard: 3000/5000"; Start-Sleep 2; $n=$Phrase -replace ' ','_'; Copy-Item "$PSScriptRoot\s.json" "$PSScriptRoot\models\$n.json"; Set-Content "$PSScriptRoot\models\$n.onnx" x; Write-Host "Trained in 1.0 min: $PSScriptRoot\models\$n.onnx" }
 exit 0
 "#;
-const RESULTS: &str = r#"{"phrase":"hey robot","say":"hey robot, robot, okay robot","ignore":"hey roger","sensitivity":0.6,"voices":"piper, kokoro, chatterbox","tested":"2026-12-27 13:24","results":{"the wake word":{"quiet":[47,48],"noisy":[48,48]},"words that sound like it":{"quiet":[15,192],"noisy":[21,192]},"everyday sentences":{"quiet":[0,160],"noisy":[0,160]}}}"#;
+const RESULTS: &str = r#"{"phrase":"hey robot","say":"hey robot, robot, okay robot","ignore":"hey roger","sensitivity":0.6,"voices":"piper, kokoro, chatterbox","clips":3,"pauses":true,"tested":"2026-12-27 13:24","results":{"the wake word":{"quiet":[47,48],"noisy":[48,48]},"words that sound like it":{"quiet":[15,192],"noisy":[21,192]},"everyday sentences":{"quiet":[0,160],"noisy":[0,160]}}}"#;
 
 fn check(what: &str, got: impl AsRef<str>, want: &str) {
     if got.as_ref() == want { println!("ok   {what}"); return }
@@ -91,7 +91,7 @@ async fn steps(t: Test) {
     ui.invoke_listen(); wait(100).await;
     check("working", ui.get_working().to_string(), "true");
     finish(&t).await;
-    check("listen", t.call(), "listen|hey robot|say=hey robot, robot, okay robot|ignore=hey roger, hey robin|skip=|voices=Piper, Kokoro, Chatterbox|level=|model=|False");
+    check("listen", t.call(), "listen|hey robot|say=hey robot, robot, okay robot|ignore=hey roger, hey robin|skip=|voices=Piper, Kokoro, Chatterbox|level=|clips=|model=|False");
     check("samples and words", format!("{} {} {}", ui.get_samples(), ui.get_words().row_count(), ui.get_listened()), "6 22 true");
     t.shot("app");
     ui.invoke_play(0);
@@ -115,16 +115,17 @@ async fn steps(t: Test) {
     check("own value too high", ui.get_result_title(), "Check your own value");
     ui.set_custom("0,55".into());
     ui.set_chatterbox(false); ui.invoke_voices_changed();
+    ui.set_clips(2); ui.set_slow(true); ui.invoke_clips_changed();
     ui.invoke_make(); wait(1600).await;
     check("progress", format!("{} / {}", ui.get_step(), ui.get_detail()), "Training: 60% / 3,000 of 5,000 steps");
     t.shot("3working");
     finish(&t).await;
-    check("make", t.call(), "make|hey robot|say=hey roe bot, robot, okay robot|ignore=hey roger, hey robin|skip=hey rabbit|voices=Piper, Kokoro|level=0.55|model=|False");
+    check("make", t.call(), "make|hey robot|say=hey roe bot, robot, okay robot|ignore=hey roger, hey robin|skip=hey rabbit|voices=Piper, Kokoro|level=0.55|clips=3 slow|model=|False");
     check("done", format!("{} {} {}", ui.get_page(), ui.get_file_name(), ui.get_result_title()), "1 hey_robot Done: hey_robot.onnx");
     check("scores", ui.get_scores().iter().map(|s| format!("{} {}", s.quiet, s.noisy)).collect::<Vec<_>>().join(", "), "47 of 48 48 of 48, 15 of 192 21 of 192, 0 of 160 0 of 160");
-    check("stats", ui.get_stats(), "Wake word: hey robot, robot, okay robot\nWakes up: balanced (0.6)\nVoices: Piper, Kokoro, Chatterbox\nTested on 2026-12-27 13:24 with computer voices it never heard.");
+    check("stats", ui.get_stats(), "Wake word: hey robot, robot, okay robot\nWakes up: balanced (0.6)\nVoices: Piper, Kokoro, Chatterbox\nVoice clips: 12,900, also said slowly\nTested on 2026-12-27 13:24 with computer voices it never heard.");
     ui.invoke_test(); finish(&t).await;
-    check("test", t.call(), "check|hey robot|say=hey robot, robot, okay robot|ignore=hey roger|skip=|voices=|level=|model=hey_robot.onnx|True");
+    check("test", t.call(), "check|hey robot|say=hey robot, robot, okay robot|ignore=hey roger|skip=|voices=|level=|clips=|model=hey_robot.onnx|True");
     fs::write(t.root.join("models/hey_computer.onnx"), "x").unwrap();
     t.asked.borrow_mut().clear();
     ui.set_page(0); ui.invoke_make(); wait(300).await;
@@ -140,8 +141,8 @@ async fn steps(t: Test) {
     t.shot("4error");
     ui.set_phrase("hey jarvis".into()); ui.invoke_listen(); finish(&t).await;
     check("a new phrase starts clean", format!("[{}] {}", ui.get_say(), words.row_count()), "[] 2");
-    ui.invoke_tick_all(false); ui.set_level(3); ui.set_more("".into()); ui.invoke_make(); finish(&t).await;
-    check("nothing ticked", t.call(), "make|hey jarvis|say=|ignore=hey roger, hey robin|skip=all|voices=Piper, Kokoro|level=0.7|model=|False");
+    ui.invoke_tick_all(false); ui.set_level(3); ui.set_clips(1); ui.set_slow(false); ui.set_more("".into()); ui.invoke_make(); finish(&t).await;
+    check("nothing ticked", t.call(), "make|hey jarvis|say=|ignore=hey roger, hey robin|skip=all|voices=Piper, Kokoro|level=0.7|clips=2|model=|False");
     ui.set_page(0); ui.set_phrase("hey slow".into()); ui.invoke_make(); wait(1500).await;
     ui.invoke_stop();
     check("stop", format!("{} {}", ui.get_working(), ui.get_result_title()), "false Stopped");
@@ -158,6 +159,7 @@ async fn steps(t: Test) {
     check("odd characters", t.call().split('|').nth(1).unwrap_or(""), "it's hey-day \u{e9} x");
     let again = app::App::open(t.root.clone()).unwrap();
     check("the voices are kept", format!("{} {} {}", again.ui.get_piper(), again.ui.get_kokoro(), again.ui.get_chatterbox()), "true true false");
+    check("the clips are kept", format!("{} {}", again.ui.get_clips(), again.ui.get_slow()), "2 true");
     // The real box, not the stand-in: it has to show up while its window is open.
     again.ui.window().set_position(slint::LogicalPosition::new(-4000.0, 0.0));
     again.ui.show().unwrap(); wait(500).await;
@@ -187,7 +189,7 @@ async fn steps(t: Test) {
         check("and does what was answered", format!("{} {}", again.ui.window().is_visible(), again.ui.get_working()), &format!("{open} {open}"));
     }
     ui.set_phrase("hey robot".into()); ui.invoke_listen(); finish(&t).await;
-    ui.window().set_size(slint::LogicalSize::new(760.0, 440.0)); wait(300).await; t.shot("5small");
+    ui.window().set_size(slint::LogicalSize::new(760.0, 480.0)); wait(300).await; t.shot("5small");
     ui.window().set_size(slint::LogicalSize::new(840.0, 560.0)); ui.global::<app::Palette>().set_color_scheme(slint::language::ColorScheme::Dark); wait(300).await; t.shot("6dark");
     println!("all passed");
     let _ = fs::remove_dir_all(&t.root);
