@@ -11,8 +11,8 @@ mod win;
 use slint::{ComponentHandle, Model, platform::{PointerEventButton, WindowEvent}};
 use std::{cell::RefCell, fs, path::Path, rc::Rc, time::{Duration, Instant}};
 
-const MAKE: &str = r#"param([Parameter(Position=0)]$Command,[Parameter(Position=1)]$Phrase,$Say="",$Ignore="",$Skip="",$Voices="",$Sensitivity="",$Clips="",[switch]$Pauses,$Model="",[switch]$NoUpdate)
-Set-Content -Encoding utf8 "$PSScriptRoot\call.txt" "$Command|$Phrase|say=$Say|ignore=$Ignore|skip=$Skip|voices=$Voices|level=$Sensitivity|clips=$Clips$(if($Pauses){" slow"})|model=$(if($Model){Split-Path $Model -Leaf})|$NoUpdate"
+const MAKE: &str = r#"param([Parameter(Position=0)]$Command,[Parameter(Position=1)]$Phrase,$Say="",$Ignore="",$Skip="",$Voices="",$Sensitivity="",$Clips="",[switch]$Pauses,$Model="",$Mine="",[switch]$NoUpdate)
+Set-Content -Encoding utf8 "$PSScriptRoot\call.txt" "$Command|$Phrase|say=$Say|ignore=$Ignore|skip=$Skip|voices=$Voices|level=$Sensitivity|clips=$Clips$(if($Pauses){" slow"})|model=$(if($Model){Split-Path $Model -Leaf})|$NoUpdate$(if($Mine){"|mine=$Mine"})"
 if ($Phrase -eq "break it") { Write-Host "error: This is a test error."; exit 1 }
 if ($Phrase -eq "hey slow") { Start-Sleep 60 }
 if ($Phrase -eq "hey wait") { Write-Host "Training on: a card"; Write-Host "Waiting: only 1.2 GB of memory is free and it needs 11. Close other programs (games, emulators, browsers)."; Start-Sleep 3; Write-Host "Now: Starting Chatterbox"; Start-Sleep 60 }
@@ -116,11 +116,21 @@ async fn steps(t: Test) {
     ui.set_custom("0,55".into());
     ui.set_chatterbox(false); ui.invoke_voices_changed();
     ui.set_clips(2); ui.set_slow(true); ui.invoke_clips_changed();
+    t.app.keep_mine("hey robot", vec!["C:\\my voice\\a (1).m4a".into(), "C:\\my voice\\it's me.m4a".into()]);
+    t.app.keep_mine("hey robot", vec!["C:\\my voice\\a (1).m4a".into()]);
+    check("own recordings, each once", ui.get_mine().to_string(), "2");
+    ui.set_phrase("hey rob".into()); ui.invoke_phrase_edited();
+    check("they belong to their phrase", ui.get_mine().to_string(), "0");
+    ui.set_phrase("hey robot".into()); ui.invoke_phrase_edited();
+    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    check("one picked", format!("{:?}", win::picked(&w("C:\\a\\b c.m4a\0\0"))), "[\"C:\\\\a\\\\b c.m4a\"]");
+    check("more picked", format!("{:?}", win::picked(&w("C:\\a\0b c.m4a\0d.wav\0\0"))), "[\"C:\\\\a\\\\b c.m4a\", \"C:\\\\a\\\\d.wav\"]");
+    t.shot("2mine");
     ui.invoke_make(); wait(1600).await;
     check("progress", format!("{} / {}", ui.get_step(), ui.get_detail()), "Training: 60% / 3,000 of 5,000 steps");
     t.shot("3working");
     finish(&t).await;
-    check("make", t.call(), "make|hey robot|say=hey roe bot, robot, okay robot|ignore=hey roger, hey robin|skip=hey rabbit|voices=Piper, Kokoro|level=0.55|clips=3 slow|model=|False");
+    check("make", t.call(), "make|hey robot|say=hey roe bot, robot, okay robot|ignore=hey roger, hey robin|skip=hey rabbit|voices=Piper, Kokoro|level=0.55|clips=3 slow|model=|False|mine=C:\\my voice\\a (1).m4a|C:\\my voice\\it's me.m4a");
     check("done", format!("{} {} {}", ui.get_page(), ui.get_file_name(), ui.get_result_title()), "1 hey_robot Done: hey_robot.onnx");
     check("scores", ui.get_scores().iter().map(|s| format!("{} {}", s.quiet, s.noisy)).collect::<Vec<_>>().join(", "), "47 of 48 48 of 48, 15 of 192 21 of 192, 0 of 160 0 of 160");
     check("stats", ui.get_stats(), "Wake word: hey robot, robot, okay robot\nWakes up: balanced (0.6)\nVoices: Piper, Kokoro, Chatterbox\nVoice clips: 12,900, also said slowly\nTested on 2026-12-27 13:24 with computer voices it never heard.");
@@ -178,6 +188,12 @@ async fn steps(t: Test) {
     wait(300).await;
     check("Yes starts it", again.ui.get_working().to_string(), "true");
     while again.ui.get_working() { wait(100).await }
+    let pick = answer(windows_sys::Win32::UI::WindowsAndMessaging::IDCANCEL);
+    again.ui.invoke_add_mine();
+    while !pick.is_finished() { wait(100).await }
+    check("the box to pick recordings shows up", pick.join().unwrap(), "found true, visible true");
+    wait(300).await;
+    check("Cancel adds nothing", again.ui.get_mine().to_string(), "0");
     // Closing the window while it works.
     again.ui.set_phrase("hey slow".into()); again.ui.invoke_listen(); wait(1000).await;
     for (id, open) in [(windows_sys::Win32::UI::WindowsAndMessaging::IDNO, true), (windows_sys::Win32::UI::WindowsAndMessaging::IDYES, false)] {

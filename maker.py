@@ -17,6 +17,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -56,6 +57,9 @@ KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/mode
 # for this (huggingface.co/kyutai/tts-voices, voice-donations, CC0). See chatterbox_voices.py
 CHATTERBOX_GROUP = "chatterbox/en"
 ENGINES = ["piper", "kokoro", "chatterbox"]  # --voices picks from these
+MINE_SHARE = 0.1  # --mine: of the clips with the wake word are your own recordings...
+MINE_CLONE = 0.5  # ...and of Chatterbox's other clips are in your voice, so it doesn't learn that your voice alone is enough
+MINE_CHECK = 5  # every fifth of your recordings is kept for the check
 # never used for training, so the check at the end is fair
 CHECK_VOICES = ["en_US-joe-medium#0", "en_US-ljspeech-high#0", "kokoro:am_michael", "kokoro:bf_emma"]
 
@@ -225,6 +229,11 @@ def plain(text: str) -> str:
     return text.lower().strip(" .,!?")
 
 
+def has_letters(text: str) -> bool:
+    """"hey B Y D": Chatterbox now and then says another letter ("hey bee bee dee"). The other voices get the sounds, so they can't."""
+    return any(len(w) == 1 and w not in "ai" for w in re.findall(r"[a-z']+", text.lower()))
+
+
 def only_speech(audio, rate: int):  # type: ignore[no-untyped-def]
     """Without the quiet before and after it, and with soft ends, so nothing clicks where clips meet."""
     import numpy as np
@@ -260,6 +269,124 @@ def say_slowly(voice: str, text: str, speed: float, rate: int, seed: str = ""): 
     for i, a in enumerate(said):
         out += [a / top[i] * 0.5 * r.uniform(0.7, 1), np.zeros(int(pause * r.uniform(0.75, 1.25) * rate), np.float32)]
     return np.concatenate(out[:-1]).astype(np.float32)
+
+
+# --- your own voice --------------------------------------------------------------------------------------------------
+
+
+def load_recording(file: Path, rate: int):  # type: ignore[no-untyped-def]
+    """float32 mono, from any sound file (also a phone's .m4a)."""
+    import av
+    import numpy as np
+
+    try:
+        with av.open(str(file)) as box:
+            to = av.AudioResampler(format="flt", layout="mono", rate=rate)
+            parts = [f.to_ndarray().ravel() for frame in box.decode(audio=0) for f in to.resample(frame)]
+            parts += [f.to_ndarray().ravel() for f in to.resample(None)]
+    except (OSError, av.FFmpegError, IndexError, ValueError) as e:
+        raise RuntimeError(f"couldn't read the recording {file.name}: {e}") from None
+    return np.concatenate(parts).astype(np.float32) if parts else np.zeros(0, np.float32)
+
+
+def cut_phrases(audio, rate: int) -> list:  # type: ignore[no-untyped-def,type-arg]
+    """A recording of the phrase said many times, with a pause after each: one clip for each time."""
+    import numpy as np
+    from scipy.signal import butter, sosfilt
+
+    step = rate // 100
+    if len(audio) < 30 * step:
+        return []
+    voice = sosfilt(butter(4, [200, 4000], "band", fs=rate, output="sos"), audio)  # without hum and hiss
+    power = voice[: len(audio) // step * step].reshape(-1, step) ** 2
+    level = 10 * np.log10(np.convolve(power.mean(1), np.ones(3) / 3, "same") + 1e-10)
+    low, high = np.percentile(level, 10), np.percentile(level, 97)
+    if high - low < 8:  # one clip without quiet around it, or nothing but noise
+        return [audio] if len(audio) < PAUSED_MAX * rate else []
+    runs: list[list[int]] = []
+    for i in np.where(level > low + 0.35 * (high - low))[0]:
+        if runs and i - runs[-1][1] <= 12:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    runs = [r for r in runs if r[1] - r[0] >= 5]  # shorter is a click
+    # The pauses inside a phrase ("hey... robot") are shorter than those after it. Which length parts the two? The one that
+    # makes the phrases about equally long
+    said: list[list[int]] = []
+    even = 9.0
+    for split in range(35, 91, 5):
+        parts: list[list[int]] = []
+        for r in runs:
+            if parts and r[0] - parts[-1][1] < split:
+                parts[-1][1] = r[1]
+            else:
+                parts.append(list(r))
+        spread = float(np.std(np.log([b - a + 1 for a, b in parts]))) if len(parts) > 2 else 8.0
+        if spread < even - 0.02:
+            said, even = parts, spread
+    usual = np.median([b - a for a, b in said]) if said else 0
+    clips = []
+    for a, b in said:
+        if 0.6 * usual <= b - a <= min(2 * usual, PAUSED_MAX * 100) and b - a >= 25:
+            clip = audio[max(0, a - 6) * step : (b + 8) * step].copy()
+            fade = 3 * step
+            clip[:fade] *= np.linspace(0, 1, fade)
+            clip[-fade:] *= np.linspace(1, 0, fade)
+            clips.append((clip / np.abs(clip).max() * 0.5).astype(np.float32))
+    return clips
+
+
+class Mine:
+    """Your own recordings of the wake word, cut into phrases. They are kept in data, so the check can use them later too."""
+
+    RATE = 24000
+
+    def __init__(self) -> None:
+        self.folder = Path()
+        self.train: list[Path] = []
+        self.test: list[Path] = []
+
+    def open(self, folder: Path) -> None:
+        self.folder = folder
+        files = sorted(folder.glob("[0-9]*.flac"))
+        self.test = files[MINE_CHECK // 2 :: MINE_CHECK]
+        self.train = [f for f in files if f not in self.test]
+
+    def add(self, recordings: list[Path], folder: Path) -> None:
+        import numpy as np
+        import soundfile as sf
+
+        if recordings:
+            now("Cutting your recordings into phrases")
+        clips = []
+        for file in recordings:
+            found = cut_phrases(load_recording(file, self.RATE), self.RATE)
+            print(f"Your recording {file.name}: {len(found)} times the wake word", flush=True)
+            clips += found
+        if recordings and len(clips) < 3:
+            raise RuntimeError("it found the wake word less than 3 times in your recordings. Say it at least 10 times, with a second of quiet after each.")
+        if folder.exists():
+            shutil.rmtree(folder)
+        if clips:
+            folder.mkdir(parents=True)
+            for i, clip in enumerate(clips):
+                sf.write(folder / f"{i:03}.flac", clip, self.RATE)
+        self.open(folder)
+        if clips:  # what Chatterbox copies the voice from
+            long = np.concatenate([sf.read(f, dtype="float32")[0] for f in self.train])
+            sf.write(folder / "voice.wav", np.resize(long, max(len(long), 6 * self.RATE))[: 15 * self.RATE], self.RATE)
+
+    def mark(self) -> str:
+        """Changes when the recordings do."""
+        return hashlib.sha1(b"".join(f.read_bytes() for f in self.train)).hexdigest()[:12] if self.train else ""
+
+    def say(self, name: str, speed: float, rate: int):  # type: ignore[no-untyped-def]
+        """A bit faster or slower each time, so a few recordings go further."""
+        import soundfile as sf
+        import soxr
+
+        audio, had = sf.read(self.folder / name, dtype="float32")
+        return soxr.resample(audio, had * min(1.1, max(0.9, speed)), rate)
 
 
 # --- Piper -----------------------------------------------------------------------------------------------------------
@@ -492,7 +619,8 @@ class Chatterbox:
         number = int(hashlib.sha1(seed.encode()).hexdigest()[:8], 16) % 2**31
         clips = []
         for more in range(4):  # now and then it adds sounds or says nothing: then the clip is too long or too short
-            got = self._ask(voice=name, text=text, seed=(number + more) % 2**31)
+            own = {"file": str((MINE.folder / "voice.wav").resolve())} if name.startswith("mine-") else {}
+            got = self._ask(voice=name, text=text, seed=(number + more) % 2**31, **own)
             clips.append(np.frombuffer(base64.b64decode(got["audio"]), np.float32))
             if 0.3 < len(clips[-1]) / self._rate < 0.9 + 0.1 * len(text):
                 break
@@ -523,10 +651,13 @@ class Chatterbox:
 PIPER = Piper()
 KOKORO = KokoroVoices()
 CHATTERBOX = Chatterbox()
+MINE = Mine()
 
 
 def say(voice: str, text: str, speed: float, rate: int, seed: str = ""):  # type: ignore[no-untyped-def]
-    """`voice`: "kokoro:<name>", "chatterbox:<name>", or "<Piper file>#<speaker>"."""
+    """`voice`: "kokoro:<name>", "chatterbox:<name>", "mine:<mark>:<file>" or "<Piper file>#<speaker>"."""
+    if voice.startswith("mine:"):
+        return MINE.say(voice.split(":")[2], speed, rate)
     if voice.startswith("kokoro:"):
         return KOKORO.say(voice.split(":")[1], text, speed, rate, seed, mix=voice not in CHECK_VOICES)
     if voice.startswith("chatterbox:"):
@@ -646,7 +777,7 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "", p
 
             def make():  # type: ignore[no-untyped-def]
                 for more in range(3):  # a clip without sound would teach it nothing
-                    one = say_slowly if paused and not req.voice.startswith("chatterbox:") else say
+                    one = say_slowly if paused and not req.voice.startswith(("chatterbox:", "mine:")) else say
                     audio = one(req.voice, req.text, req.speed, self.sample_rate, seed=req.key() + "+" * more)
                     if len(audio) > 0.15 * self.sample_rate and np.isfinite(audio).all() and np.abs(audio).max() > 1e-3:
                         break
@@ -689,6 +820,33 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "", p
         return failed | await synth_all(self, last, after(len(first)))
 
     replace(generate.Generator, "_synth_all", _synth_all)
+    plan = generate.Generator.plan
+
+    def _plan(self, split, spec):  # type: ignore[no-untyped-def]
+        import random
+
+        plans = plan(self, split, spec)
+        others = [v for v in self._voices_for(split) if v.model != CHATTERBOX_GROUP]
+        if others:
+            r = random.Random(f"letters:{split}")
+            for p in plans:
+                if p.category == "positive" and p.voice.model == CHATTERBOX_GROUP and has_letters(p.utt.text):
+                    p.voice = self._pick_voice(r, others)
+        if not MINE.train:
+            return plans
+        r, mark = random.Random(f"mine:{split}"), MINE.mark()
+        clone = Voice(model=CHATTERBOX_GROUP, id=f"chatterbox:mine-{mark}", name="mine", gender="unknown", accent="mine", accent_detail="")
+        for p in plans:
+            if p.category == "positive":
+                if r.random() < MINE_SHARE:
+                    name = r.choice(MINE.train).name
+                    p.voice = Voice(model="mine/recordings", id=f"mine:{mark}:{name}", name=name, gender="unknown", accent="mine", accent_detail="")
+                    p.utt = generate.Utterance([ways[0]], 0, "isolated", ways[0])
+            elif p.utt is not None and p.voice.model == CHATTERBOX_GROUP and r.random() < MINE_CLONE:
+                p.voice = clone
+        return plans
+
+    replace(generate.Generator, "plan", _plan)
 
     class TextSampler(generate.TextSampler):
         """Gives the phrases in --ignore their IGNORE_SHARE, and never teaches a way to say the wake word as a mistake:
@@ -733,6 +891,10 @@ def use_free_voices(ways: list[str], use: list[str] = ENGINES, skip: str = "", p
         recipe += f", without {', '.join(sorted(skipped))}"
     if pauses:
         recipe += ", with pauses 2"
+    if any(map(has_letters, ways)):
+        recipe += ", letters 1"
+    if MINE.train:
+        recipe += f", my voice 2 {MINE.mark()}"
 
     def _stale(out, *more):  # type: ignore[no-untyped-def]
         made = out / "practice.txt"
@@ -888,11 +1050,11 @@ def save_results(a: argparse.Namespace, results: dict[str, dict[str, list[int]]]
     path = Path(a.model).with_suffix(".json")
     data = {"phrase": a.phrase, "say": a.say, "ignore": a.ignore}
     if a.command == "make":
-        data |= {"sensitivity": a.sensitivity, "voices": ", ".join(engines(a.voices)), "clips": a.clips, "pauses": a.pauses} | ({"skip": a.skip} if a.skip else {})
+        data |= {"sensitivity": a.sensitivity, "voices": ", ".join(engines(a.voices)), "clips": a.clips, "pauses": a.pauses, "mine": len(MINE.train)} | ({"skip": a.skip} if a.skip else {})
     else:  # a check doesn't know how the model was made, but an earlier make wrote it down
         try:
             old = json.loads(path.read_text(encoding="utf-8"))
-            data |= {k: old[k] for k in ("sensitivity", "voices", "clips", "pauses", "skip") if k in old}
+            data |= {k: old[k] for k in ("sensitivity", "voices", "clips", "pauses", "mine", "skip") if k in old}
         except (OSError, ValueError, TypeError):
             pass
     if results:
@@ -939,12 +1101,19 @@ def check(a: argparse.Namespace) -> None:
         for where, snr in (("quiet", None), ("noisy", 5.0)):
             results[what][where][0] += int(score(audio, snr) >= 0.5)
             results[what][where][1] += 1
+    if MINE.test:
+        mine = results["your own voice"] = {"quiet": [0, 0], "noisy": [0, 0]}
+        for f in MINE.test:
+            audio = MINE.say(f.name, 1.0, RATE)
+            for where, snr in (("quiet", None), ("noisy", 5.0)):
+                mine[where][0] += int(score(audio, snr) >= 0.5)
+                mine[where][1] += 1
     save_results(a, results)
     print(f"\nQuick check of {Path(a.model).name}, with {len(CHECK_VOICES)} voices it never heard (a score of 0.5 wakes it):")
     for what, places in results.items():
         for where, (n, total) in places.items():
             print(f"  {what}, {where}: woke up {n} of {total} times")
-    print("Computer voices only: how well it hears you, in your room or car, only a real try can tell.")
+    print("How well it hears you in your room or car, only a real try can tell.")
 
 
 def main() -> None:
@@ -955,6 +1124,7 @@ def main() -> None:
     p.add_argument("--ignore", default="", help='phrases that must not wake it, commas between, e.g. "hey rabbit, robert"')
     p.add_argument("--skip", default="", help='similar words it found by itself (listen shows them) that it should not practise with, commas between; or all')
     p.add_argument("--voices", default="", help=f"which voices to train with, commas between; all if left out: {', '.join(ENGINES)}")
+    p.add_argument("--mine", default="", help="your own recordings of the phrase, said at least 10 times with a pause after each; | between files")
     p.add_argument("--pauses", action="store_true", help="also practise the phrase said slowly, with pauses between the words")
     p.add_argument("--clips", type=float, default=CLIPS, help="more (3) or fewer (1) voice clips")
     p.add_argument("--sensitivity", type=float, default=SENSITIVITY, help="0.5 = LiveKit's own; lower wakes up more easily")
@@ -972,6 +1142,13 @@ def main() -> None:
         p.error("check needs --model")
     now("Loading LiveKit's trainer")
     try:
+        from livekit.wakeword_train.config import slug
+
+        folder = HERE / "data" / "my-voice" / slug(a.phrase)
+        if a.command == "make":
+            MINE.add([Path(f.strip()) for f in a.mine.split("|") if f.strip()], folder)
+        elif a.command == "check":
+            MINE.open(folder)
         use_free_voices(spellings(a), engines(a.voices), a.skip, a.pauses)
         {"listen": listen, "make": make, "check": check}[a.command](a)
     except RuntimeError as e:  # LiveKit's own messages say what to fix

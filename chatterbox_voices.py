@@ -1,6 +1,6 @@
 """Says text with Chatterbox Turbo, for maker.py. It has its own folder of Python packages (.venv-chatterbox), because it
 needs other versions than LiveKit's trainer. It says {"started"}, then {"voices", "rate"},
-and before those what it's busy with: {"now"}. After that, one JSON line in: {"voice", "text", "seed"},
+and before those what it's busy with: {"now"}. After that, one JSON line in: {"voice", "text", "seed"} (and "file": a recording of another voice),
 and one out: {"audio"} or {"error"}."""
 
 import base64
@@ -45,7 +45,7 @@ def main() -> None:
             ask = json.loads(line)
             with torch.inference_mode():  # for the voice too: without it, every voice keeps over 100 MB on the graphics card
                 if ask["voice"] not in known:
-                    model.prepare_conditionals(str(files[ask["voice"]]))
+                    model.prepare_conditionals(str(ask.get("file") or files[ask["voice"]]))
                     known[ask["voice"]] = model.conds
                 model.conds = known[ask["voice"]]
                 torch.manual_seed(ask["seed"])

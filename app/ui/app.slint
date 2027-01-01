@@ -79,6 +79,7 @@ export component AppWindow inherits Window {
     in property <int> samples;           // how many voices Listen made
     in property <bool> listened;         // what Listen made is for the phrase that's in the box
     in property <[Word]> words;
+    in property <int> mine;              // how many recordings of your own voice
 
     in-out property <bool> working;
     in property <string> step;
@@ -100,6 +101,8 @@ export component AppWindow inherits Window {
     callback level-changed;
     callback tick-all(bool);
     callback play(int);
+    callback add-mine;
+    callback forget-mine;
     callback listen;
     callback make;
     callback stop;
@@ -161,14 +164,19 @@ export component AppWindow inherits Window {
                             // How "hey jarvis" did with each (2026-12-26, new clips, two thirds with noise).
                             Hint { text: ["For a noisy car. Heard 99%; 16% of similar words woke it.", "LiveKit's own. Heard 98%; 13% of similar words woke it.", "Best mix. Heard 96%; 9% of similar words woke it.", "For fewer mistakes. Heard 93%; 7% of similar words woke it.", "From 0.1 (very easily) to 0.9 (very strictly)."][root.level]; }
                             Rectangle { height: 2px; }
-                            Title { text: "Voices"; }
+                            HorizontalLayout {
+                                height: 22px;
+                                Title { text: "Voices"; vertical-alignment: center; horizontal-stretch: 1; }
+                                if root.mine > 0: Link { text: "Remove mine"; enabled: !root.working; clicked => { root.forget-mine(); } }
+                                Link { text: root.mine > 0 ? "Add more" : "Add your own voice"; enabled: !root.working; clicked => { root.add-mine(); } }
+                            }
                             HorizontalLayout {
                                 spacing: 20px; alignment: start;
                                 CheckBox { text: "Piper"; checked <=> root.piper; enabled: !root.working; toggled => { root.voices-changed(); } }
                                 CheckBox { text: "Kokoro"; checked <=> root.kokoro; enabled: !root.working; toggled => { root.voices-changed(); } }
                                 CheckBox { text: "Chatterbox"; checked <=> root.chatterbox; enabled: !root.working; toggled => { root.voices-changed(); } }
                             }
-                            Hint { text: !root.any-voice ? "Turn on at least one." : root.chatterbox ? "More voices take longer, but it learns more accents." : "Chatterbox adds more accents, but takes longer."; }
+                            Hint { text: !root.any-voice ? "Turn on at least one." : root.mine == 1 ? "It also learns from your recording." : root.mine > 1 ? "It also learns from your \{root.mine} recordings." : "To add yours, record yourself saying it 10 times or more, with a second of quiet after each."; }
                         }
                     }
                 }

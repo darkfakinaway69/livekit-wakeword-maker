@@ -11,7 +11,7 @@ slint::include_modules!();
 enum Work { Listen, Make, Check }
 /// What goes to make.ps1. Empty: left out.
 #[derive(Default)]
-struct Order { phrase: String, say: String, ignore: String, skip: String }
+struct Order { phrase: String, say: String, ignore: String, skip: String, mine: String }
 struct Job { child: Child, work: Work, phrase: String, starting: &'static str, detail: String, since: Instant }
 
 const LEVELS: [f64; 4] = [0.4, 0.5, 0.6, 0.7];
@@ -26,6 +26,7 @@ pub struct App {
     samples: RefCell<Vec<PathBuf>>,
     words: Rc<VecModel<Word>>,
     names: RefCell<Vec<String>>,
+    mine: RefCell<(String, Vec<PathBuf>)>,   // your own recordings, and the phrase they say
     timer: slint::Timer,
     /// A button is at work and may be asking something: the others wait.
     busy: Cell<bool>,
@@ -43,7 +44,7 @@ impl App {
     pub fn open(root: PathBuf) -> Result<Rc<App>, slint::PlatformError> {
         let app = Rc::new(App {
             ui: AppWindow::new()?, root, job: Default::default(), listened: Default::default(), samples: Default::default(),
-            words: Default::default(), names: Default::default(), timer: Default::default(),
+            words: Default::default(), names: Default::default(), mine: Default::default(), timer: Default::default(),
             busy: Default::default(), ask: Default::default(),
         });
         let ui = &app.ui;
@@ -64,7 +65,9 @@ impl App {
             let weak = Rc::downgrade(&app);
             ui.$set(move |$($x),*| if let Some($a) = weak.upgrade() { $do })
         }} }
-        on!(on_phrase_edited, |a| a.show_listened());
+        on!(on_phrase_edited, |a| { a.show_listened(); a.show_mine() });
+        on!(on_add_mine, |a| a.press(|a| async move { a.add_mine().await }));
+        on!(on_forget_mine, |a| { a.mine.borrow_mut().1.clear(); a.show_mine() });
         on!(on_voices_changed, |a| { let _ = fs::create_dir_all(a.root.join("data")); let _ = fs::write(a.root.join("data/voices.txt"), a.voices()); });
         on!(on_clips_changed, |a| { let _ = fs::create_dir_all(a.root.join("data")); let _ = fs::write(a.root.join("data/clips.txt"), format!("{}{}", a.clips(), if a.ui.get_slow() { ", slow" } else { "" })); });
         on!(on_level_changed, |a| if a.ui.get_level() == 4 && a.ui.get_custom().is_empty() { a.ui.set_custom("0.6".into()) });
@@ -116,7 +119,7 @@ impl App {
         let more = text::words(&self.ui.get_more());
         if !more.is_empty() && say.is_empty() { say.push(phrase.clone()) }      // -Say replaces the phrase, so it has to be in there too
         say.extend(more);
-        Order { say: say.join(", "), ignore: text::words(&self.ui.get_ignore()).join(", "), skip: self.skip(&phrase), phrase }
+        Order { say: say.join(", "), ignore: text::words(&self.ui.get_ignore()).join(", "), skip: self.skip(&phrase), mine: self.my_files(&phrase).iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>().join("|"), phrase }
     }
     fn is_listened(&self, phrase: &str) -> bool { !phrase.is_empty() && text::same(&self.listened.borrow(), phrase) }
     fn unticked(&self) -> Vec<String> { self.words.iter().filter(|w| !w.on).map(|w| w.text.into()).collect() }
@@ -128,6 +131,25 @@ impl App {
     }
     /// What Listen made belongs to one phrase: it hides while another one is typed.
     fn show_listened(&self) { self.ui.set_listened(self.is_listened(&text::clean(&self.ui.get_phrase()))) }
+
+    /// Your recordings, if they are for this phrase.
+    fn my_files(&self, phrase: &str) -> Vec<PathBuf> {
+        let mine = self.mine.borrow();
+        if !phrase.is_empty() && text::same(&mine.0, phrase) { mine.1.clone() } else { vec![] }
+    }
+    fn show_mine(&self) { self.ui.set_mine(self.my_files(&text::clean(&self.ui.get_phrase())).len() as i32) }
+    async fn add_mine(&self) {
+        let phrase = text::clean(&self.ui.get_phrase());
+        if !text::has_letter(&phrase) { self.say_result("Type your wake word first", ""); self.ui.invoke_focus_phrase(); return }
+        let files = win::pick_sounds(self.ui.window()).await;
+        self.keep_mine(&phrase, files);
+    }
+    pub fn keep_mine(&self, phrase: &str, files: Vec<PathBuf>) {
+        let mut all = self.my_files(phrase);
+        all.extend(files.into_iter().filter(|f| !all.contains(f)).collect::<Vec<_>>());
+        *self.mine.borrow_mut() = (phrase.into(), all);
+        self.show_mine();
+    }
 
     async fn start(self: &Rc<Self>, work: Work, order: Order, model: Option<&str>) {
         if self.job.borrow().is_some() { return }
@@ -156,7 +178,7 @@ impl App {
         let mut add = |name: &str, value: &str| if !value.is_empty() { line += &format!(" -{name} {}", q(value)) };
         add("Say", &order.say);
         add("Ignore", &order.ignore);
-        if work == Work::Make { add("Skip", &order.skip) }      // Listen shows all of them
+        if work == Work::Make { add("Skip", &order.skip); add("Mine", &order.mine) }      // Listen shows all of them
         if work != Work::Check { add("Voices", &self.voices()) }
         if work == Work::Make { add("Sensitivity", &level.unwrap_or(0.6).to_string()); add("Clips", self.clips()) }
         if let Some(m) = model { add("Model", &self.model(m).to_string_lossy()); line += " -NoUpdate" }
@@ -267,7 +289,7 @@ impl App {
         let tested = r["results"].is_object();
         self.ui.set_file_name(name.into());
         self.ui.set_tested(tested);
-        let kinds = [("the wake word", "Heard your wake word"), ("words that sound like it", "Woke up to similar words"), ("everyday sentences", "Woke up to normal talk")];
+        let kinds = [("the wake word", "Heard your wake word"), ("words that sound like it", "Woke up to similar words"), ("everyday sentences", "Woke up to normal talk"), ("your own voice", "Heard your own voice")];
         let of = |n: &Value| format!("{} of {}", n[0], n[1]);
         let scores = kinds.iter().filter(|k| r["results"][k.0].is_object())
             .map(|k| Score { what: k.1.into(), quiet: of(&r["results"][k.0]["quiet"]).into(), noisy: of(&r["results"][k.0]["noisy"]).into() });
@@ -286,14 +308,16 @@ impl App {
         if let Some(n) = r["clips"].as_f64() {
             text += &format!("\nVoice clips: {}{}", text::thousands((n * 4300.0).round() as f32), if r["pauses"] == true { ", also said slowly" } else { "" });
         }
-        self.ui.set_stats(format!("{text}\nTested on {} with computer voices it never heard.", s("tested")).into());
+        let mine = r["mine"].as_i64().filter(|n| *n > 0);
+        if let Some(n) = mine { text += &format!("\nYour recordings: {n} used") }
+        self.ui.set_stats(format!("{text}\nTested on {} with computer voices it never heard{}.", s("tested"), if mine.is_some() { ", and recordings of you that it didn't learn from" } else { "" }).into());
     }
     async fn test(self: &Rc<Self>) {
         let Some(name) = self.file() else { return };
         if !self.model(&name).exists() { return self.update_files(None) }
         let r = self.results(&name);
         let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
-        let mut order = Order { phrase: s("phrase"), say: s("say"), ignore: s("ignore"), skip: String::new() };
+        let mut order = Order { phrase: s("phrase"), say: s("say"), ignore: s("ignore"), ..Default::default() };
         // A file without saved words (made before they were saved, or somewhere else): are the ones in the boxes right?
         if order.phrase.is_empty() {
             order = self.boxes();
